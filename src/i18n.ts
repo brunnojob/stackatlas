@@ -262,6 +262,10 @@ const portuguese = {
   'Compare Postgres query plans before the next production rollout.': 'Compare os planos de consulta do Postgres antes da próxima implantação em produção.',
   'Shipped pagination and captured a baseline for the slow query.': 'Publiquei a paginação e medi o desempenho inicial da consulta lenta.',
   'Production API for the OrbitKit workspace.': 'API de produção do OrbitKit.',
+  'Resource type': 'Tipo de recurso',
+  'Auto-detected': 'Detectado automaticamente',
+  'Suggested': 'Sugerido',
+  'Apply': 'Aplicar',
 } as const
 
 export type Message = keyof typeof portuguese

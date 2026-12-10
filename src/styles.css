@@ -412,6 +412,13 @@ button.node-tag:hover { color: var(--accent); border-color: var(--accent-border)
 .toast > svg { color: var(--accent); flex-shrink: 0; }
 .toast[role="alert"] { background: color-mix(in srgb, var(--critical) 13%, var(--surface)); color: var(--critical); border-color: color-mix(in srgb, var(--critical) 35%, var(--border)); }
 .toast .close-button { flex-shrink: 0; }
+.auto-infer-badge { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; padding: 6px 9px; border: 1px solid color-mix(in srgb, var(--tone) 32%, var(--border)); border-radius: 6px; background: color-mix(in srgb, var(--tone) 10%, var(--surface)); color: var(--secondary); font-size: 11px; }
+.auto-infer-badge > svg { color: var(--tone); flex-shrink: 0; }
+.auto-infer-badge strong { color: var(--text); font-weight: 620; }
+.auto-infer-badge.is-overridden { border-color: var(--border); background: var(--surface-raised); color: var(--muted); }
+.auto-infer-category { margin-left: auto; padding: 2px 6px; border: 1px solid color-mix(in srgb, var(--tone) 30%, var(--border)); border-radius: 4px; color: var(--tone); font: 500 10px/1.2 var(--mono); text-transform: uppercase; }
+.auto-infer-apply { margin-left: auto; color: var(--accent); font-size: 11px; font-weight: 650; }
+.auto-infer-apply:hover { text-decoration: underline; }
 
 @media (max-width: 1100px) {
   .app-shell { grid-template-columns: 201px minmax(0, 1fr); }
