@@ -1,6 +1,6 @@
 import { memo, useEffect, useMemo, useRef, useState } from 'react'
 import { Background, BackgroundVariant, Handle, MarkerType, Position, ReactFlow, ReactFlowProvider, useReactFlow, useStore, type Edge, type Node, type NodeProps } from '@xyflow/react'
-import { ArrowUpRight, Copy, Crosshair, GitFork, List, Maximize, Minus, Network, Plus } from 'lucide-react'
+import { ArrowUpRight, Copy, Crosshair, GitFork, Layers3, List, Maximize, Minus, Network, Plus } from 'lucide-react'
 import { getStatus, kindLabels, resourceKinds, type Project, type Resource, type ResourceKind, type Status } from './model'
 import { Badge, EmptyState, KindIcon, kindIcons } from './ui'
 import { displayChoice, type Message, type Translator } from './i18n'
@@ -145,7 +145,7 @@ function GraphControls({ focus }: { focus: { id: string } | null }) {
   )
 }
 
-export function Topology({ resources, today, mode, setMode, inspect, create, duplicateProject, duplicateDisabled, focus, selectedId }: {
+export function Topology({ resources, today, mode, setMode, inspect, create, duplicateProject, duplicateDisabled, focus, selectedId, loadStarterTemplate }: {
   resources: Resource[]
   today: string
   mode: GraphMode
@@ -156,6 +156,7 @@ export function Topology({ resources, today, mode, setMode, inspect, create, dup
   duplicateDisabled: boolean
   focus: { id: string } | null
   selectedId?: string
+  loadStarterTemplate?: () => void
 }) {
   const { t, theme, money } = usePreferences()
   const [exporting, setExporting] = useState(false)
@@ -223,7 +224,10 @@ export function Topology({ resources, today, mode, setMode, inspect, create, dup
         <div className="graph-empty">
           <EmptyState icon={<Network size={25} />} title={t('Your topology starts here')}>
             <p>{t('Add a resource to begin mapping your infrastructure.')}</p>
-            <button type="button" className="button primary" onClick={() => create('domain')}><Plus size={15} />{t('Add a domain')}</button>
+            <div className="empty-actions">
+              <button type="button" className="button primary" onClick={() => create('domain')}><Plus size={15} />{t('Add a domain')}</button>
+              {loadStarterTemplate && <button type="button" className="button" onClick={loadStarterTemplate}><Layers3 size={15} />{t('Load Starter Template')}</button>}
+            </div>
           </EmptyState>
         </div>
       )}
