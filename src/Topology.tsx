@@ -1,6 +1,6 @@
 import { memo, useEffect, useMemo, useRef, useState } from 'react'
-import { Background, BackgroundVariant, Handle, MarkerType, Position, ReactFlow, ReactFlowProvider, useReactFlow, useStore, type Edge, type Node, type NodeProps } from '@xyflow/react'
-import { ArrowUpRight, Copy, Crosshair, GitFork, List, Maximize, Minus, Network, Plus } from 'lucide-react'
+import { Background, BackgroundVariant, Handle, MarkerType, Position, ReactFlow, ReactFlowProvider, useReactFlow, useStore, type Edge, type Node, type NodeChange, type NodeProps } from '@xyflow/react'
+import { ArrowDown, ArrowRight, ArrowUpRight, Copy, Crosshair, GitFork, List, Magnet, Maximize, Minus, Network, Plus, Redo2, Undo2 } from 'lucide-react'
 import { getStatus, kindLabels, resourceKinds, type Project, type Resource, type ResourceKind, type Status } from './model'
 import { Badge, EmptyState, KindIcon, kindIcons } from './ui'
 import { displayChoice, type Message, type Translator } from './i18n'
@@ -8,6 +8,8 @@ import { usePreferences } from './preferences'
 import { demoText } from './demo'
 import { downloadBlob } from './files'
 import { canExportPng, makeTopologyPng, makeTopologySvg } from './topologyExport'
+import { SNAP_GRID_SIZE, autoLayout, positionsEqual, snapPosition, type LayoutDirection, type PositionMap } from './layout'
+import { HISTORY_LIMIT, canRedo, canUndo, commitHistory, createHistory, pushHistory, redoHistory, replaceHistoryPresent, undoHistory } from './history'
 
 export type GraphMode = 'graph' | 'list'
 
@@ -102,7 +104,6 @@ function buildTopology(resources: Resource[], today: string, t: Translator) {
       id: resource.id,
       type: 'resource',
       position: { x: column * 240, y: row * 132 },
-      draggable: false,
       connectable: false,
       ariaLabel: t('Inspect {kind} {name}', { kind: t(kindLabels[kind].name).toLowerCase(), name: resource.name }),
       data: { resource, status: getStatus(resource, today), incoming: incoming.has(resource.id), outgoing: outgoing.has(resource.id) },
@@ -160,15 +161,59 @@ export function Topology({ resources, today, mode, setMode, inspect, create, dup
   const { t, theme, money } = usePreferences()
   const [exporting, setExporting] = useState(false)
   const [exportError, setExportError] = useState<Message | null>(null)
+  const [snapToGridEnabled, setSnapToGridEnabled] = useState(false)
+  const [layoutHistory, setLayoutHistory] = useState(() => createHistory<PositionMap>({}))
+  const dragStartPositions = useRef<PositionMap | null>(null)
   const { nodes, edges } = useMemo(() => buildTopology(resources, today, t), [resources, today, t])
+  const positions = layoutHistory.present
   const selectedNodes = useMemo(() => {
     const duplicate = { run: duplicateProject, disabled: duplicateDisabled }
     return nodes.map((node) => ({
       ...node,
+      position: positions[node.id] ?? node.position,
       selected: node.id === selectedId,
       data: node.data.resource.kind === 'project' ? { ...node.data, duplicate } : node.data,
     }))
-  }, [nodes, selectedId, duplicateProject, duplicateDisabled])
+  }, [nodes, positions, selectedId, duplicateProject, duplicateDisabled])
+
+  function applyAutoLayout(direction: LayoutDirection) {
+    const next = autoLayout(nodes, edges, { direction })
+    setLayoutHistory((history) => pushHistory(history, next, HISTORY_LIMIT, positionsEqual))
+  }
+
+  function handleNodesChange(changes: NodeChange<ResourceNode>[]) {
+    let next: PositionMap = {}
+    let changed = false
+    for (const change of changes) {
+      if (change.type !== 'position' || !change.position) continue
+      changed = true
+      next = {
+        ...next,
+        [change.id]: snapToGridEnabled ? snapPosition(change.position) : change.position,
+      }
+    }
+    if (changed) {
+      const dragged = next
+      setLayoutHistory((history) => replaceHistoryPresent(history, { ...history.present, ...dragged }))
+    }
+  }
+
+  useEffect(() => {
+    if (mode !== 'graph') return
+    function onKeyDown(event: KeyboardEvent) {
+      if (!(event.ctrlKey || event.metaKey) || event.altKey) return
+      const key = event.key.toLowerCase()
+      const undo = key === 'z' && !event.shiftKey
+      const redo = (key === 'z' && event.shiftKey) || key === 'y'
+      if (!undo && !redo) return
+      const target = event.target as HTMLElement | null
+      if (target?.closest('input, textarea, select, [contenteditable]:not([contenteditable="false"])')) return
+      event.preventDefault()
+      setLayoutHistory((history) => (undo ? undoHistory(history) : redoHistory(history)))
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [mode])
   async function exportImage(format: 'svg' | 'png') {
     setExportError(null)
     setExporting(true)
@@ -176,7 +221,7 @@ export function Topology({ resources, today, mode, setMode, inspect, create, dup
       const css = getComputedStyle(document.documentElement)
       const readColor = (name: string) => css.getPropertyValue(`--${name}`).trim()
       const kinds = Object.fromEntries(resourceKinds.map((kind) => [kind, { tone: readColor(`${kind}-tone`), edge: readColor(`${kind}-edge`) }])) as Parameters<typeof makeTopologySvg>[2]['kinds']
-      const graph = makeTopologySvg(nodes.map(({ id, position, data: { resource, status } }) => ({
+      const graph = makeTopologySvg(selectedNodes.map(({ id, position, data: { resource, status } }) => ({
         id, ...position, kind: resource.kind, name: resource.name, subtitle: resourceSubtitle(resource, t, money), status: t(status),
       })), edges, {
         canvas: readColor('canvas'), surface: readColor('surface'), border: readColor('strong-border'),
@@ -202,6 +247,15 @@ export function Topology({ resources, today, mode, setMode, inspect, create, dup
       <header className="panel-header topology-header">
         <div className="panel-heading"><Network size={17} aria-hidden /><h2 id="dependency-heading">{t('Dependency graph')}</h2><span className="panel-count mono">{t('{count} nodes', { count: nodes.length })} <span>·</span> {t('{count} links', { count: edges.length })}</span></div>
         <div className="topology-actions">
+          {nodes.length > 0 && mode === 'graph' && <>
+            <div className="segmented" aria-label={t('Auto-layout')}>
+              <button type="button" title={t('Auto-layout (top-to-bottom)')} aria-label={t('Auto-layout (top-to-bottom)')} onClick={() => applyAutoLayout('TB')}><ArrowDown size={14} />TB</button>
+              <button type="button" title={t('Auto-layout (left-to-right)')} aria-label={t('Auto-layout (left-to-right)')} onClick={() => applyAutoLayout('LR')}><ArrowRight size={14} />LR</button>
+            </div>
+            <button type="button" className="button" aria-pressed={snapToGridEnabled} title={t('Snap to Grid')} onClick={() => setSnapToGridEnabled((enabled) => !enabled)}><Magnet size={14} />{t('Snap to Grid')}</button>
+            <button type="button" className="button" disabled={!canUndo(layoutHistory)} title={t('Undo')} aria-label={t('Undo layout')} onClick={() => setLayoutHistory((history) => undoHistory(history))}><Undo2 size={14} /></button>
+            <button type="button" className="button" disabled={!canRedo(layoutHistory)} title={t('Redo')} aria-label={t('Redo layout')} onClick={() => setLayoutHistory((history) => redoHistory(history))}><Redo2 size={14} /></button>
+          </>}
           {nodes.length > 0 && <>
             <button type="button" className="button" disabled={exporting} onClick={() => void exportImage('svg')}>{t('Export SVG')}</button>
             <button type="button" className="button" disabled={exporting} onClick={() => void exportImage('png')}>{t('Export PNG')}</button>
@@ -231,6 +285,13 @@ export function Topology({ resources, today, mode, setMode, inspect, create, dup
         <div className="graph-viewport">
           <ReactFlowProvider key={nodes.map((node) => node.id).join(':')}>
             <ReactFlow<ResourceNode> nodes={selectedNodes} edges={edges} nodeTypes={nodeTypes}
+              onNodesChange={handleNodesChange}
+              onNodeDragStart={() => { dragStartPositions.current = positions }}
+              onNodeDragStop={() => {
+                const start = dragStartPositions.current
+                dragStartPositions.current = null
+                if (start) setLayoutHistory((history) => commitHistory(history, start, HISTORY_LIMIT, positionsEqual))
+              }}
               onNodeClick={(_, node) => inspect(node.data.resource)}
               onKeyDown={(event) => {
                 if (event.key !== 'Enter' && event.key !== ' ') return
@@ -239,7 +300,8 @@ export function Topology({ resources, today, mode, setMode, inspect, create, dup
                 if (selected) { event.preventDefault(); inspect(selected.data.resource) }
               }}
               minZoom={0.1} maxZoom={2}
-              nodesDraggable={false} nodesConnectable={false} edgesFocusable={false}
+              nodesDraggable nodesConnectable={false} edgesFocusable={false}
+              snapToGrid={snapToGridEnabled} snapGrid={[SNAP_GRID_SIZE, SNAP_GRID_SIZE]}
               panOnDrag zoomOnDoubleClick={false} colorMode={theme === 'light' ? 'light' : 'dark'}
               ariaLabelConfig={{
                 'node.a11yDescription.default': t('Press Enter or Space to inspect a resource.'),
