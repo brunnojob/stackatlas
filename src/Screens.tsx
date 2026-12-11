@@ -74,7 +74,7 @@ export function WorkspaceOverview({ resources, today, inspect }: ScreenProps) {
   )
 }
 
-export function Renewals({ resources, today, inspect, create, notifications, enableNotifications, remindersEnabled, toggleReminders, changeCurrency, currencyDisabled }: ScreenProps & {
+export function Renewals({ resources, today, inspect, create, notifications, enableNotifications, remindersEnabled, toggleReminders, changeCurrency, currencyDisabled, filterExpiring, clearExpiringFilter }: ScreenProps & {
   create: (kind: ResourceKind) => void
   notifications: NotificationPermission | 'unsupported'
   enableNotifications: () => void
@@ -82,11 +82,14 @@ export function Renewals({ resources, today, inspect, create, notifications, ena
   toggleReminders: () => void
   changeCurrency: (currency: Currency) => void
   currencyDisabled: boolean
+  filterExpiring: boolean
+  clearExpiringFilter: () => void
 }) {
   const { t, currency, money } = usePreferences()
-  const entries = upcoming(resources)
-  const annual = entries.reduce((sum, resource) => sum + (resource.kind === 'domain' ? resource.annualCost : resource.amount * (resource.cycle === 'Monthly' ? 12 : 1)), 0)
-  const due = entries.filter((resource) => daysUntil(renewalDate(resource), today) <= 14)
+  const allEntries = upcoming(resources)
+  const entries = filterExpiring ? allEntries.filter((resource) => daysUntil(renewalDate(resource), today) <= 14) : allEntries
+  const annual = allEntries.reduce((sum, resource) => sum + (resource.kind === 'domain' ? resource.annualCost : resource.amount * (resource.cycle === 'Monthly' ? 12 : 1)), 0)
+  const due = allEntries.filter((resource) => daysUntil(renewalDate(resource), today) <= 14)
   const notes = {
     granted: 'On · checks while StackAtlas is open',
     denied: 'Blocked in browser settings',
@@ -110,6 +113,10 @@ export function Renewals({ resources, today, inspect, create, notifications, ena
         <div className="panel compact-stat"><span className="stat-symbol"><CalendarDays size={19} /></span><div><span>{t('Annual total')}</span><strong className="mono">{money(annual)}</strong></div></div>
         <div className="panel compact-stat"><span className="stat-symbol amber"><Clock3 size={19} /></span><div><span>{t('Due in 14 days or overdue')}</span><strong className="mono">{due.length}</strong></div></div>
       </div>
+      {filterExpiring && <div className="panel renewal-filter" role="status">
+        <p><Clock3 size={16} aria-hidden />{t('Showing renewals due within 14 days.')}</p>
+        <button type="button" className="button" onClick={clearExpiringFilter}>{t('Show all renewals')}</button>
+      </div>}
       <div className="panel notifications-row">
         <span className="stat-symbol"><Bell size={18} /></span><div><h2>{t('Browser reminders')}</h2><p>{t(notifications === 'granted' && !remindersEnabled ? 'Paused on this browser' : notes[notifications])}</p></div>
         {notifications === 'granted' && <button type="button" className="button" onClick={toggleReminders}><Bell size={15} />{t(remindersEnabled ? 'Pause reminders' : 'Resume reminders')}</button>}

@@ -17,6 +17,7 @@ import { QuickContext } from './ProjectContext'
 import { ResourceDrawer } from './ResourceDrawer'
 import { CloseButton, KindIcon, Modal } from './ui'
 import { shortcutGuide, viewShortcuts, workspaceShortcut } from './shortcuts'
+import type { CommandAction } from './CommandPalette'
 
 const CommandPalette = lazy(() => import('./CommandPalette'))
 
@@ -109,6 +110,7 @@ function WorkspaceApp({ query }: { query: WorkspaceQuery | undefined }) {
   const [confirmation, setConfirmation] = useState<{ title: Message; detail: Message; label: Message; replacement: WorkspaceReplacement; message: Message; destructive?: boolean } | null>(null)
   const [toast, setToast] = useState<{ message: Message; error?: boolean; backupError?: unknown } | null>(null)
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false)
+  const [expiringRenewalsOnly, setExpiringRenewalsOnly] = useState(false)
   const [busy, setBusy] = useState(false)
   const [showShortcuts, setShowShortcuts] = useState(false)
   const [singleKeyShortcuts, setSingleKeyShortcuts] = useState(() => {
@@ -327,6 +329,25 @@ function WorkspaceApp({ query }: { query: WorkspaceQuery | undefined }) {
     setViewFocus({ view: 'projects', id: project.id })
     if (view !== 'projects') window.location.hash = 'projects'
   }
+  function runCommand(action: CommandAction) {
+    switch (action) {
+      case 'new-project':
+        create('project')
+        break
+      case 'export-json':
+        exportWorkspace(resources, currency)
+        setToast({ message: 'Workspace exported' })
+        break
+      case 'toggle-theme':
+        setTheme(theme === 'light' ? 'matte' : 'light')
+        break
+      case 'filter-expiring':
+        setExpiringRenewalsOnly(true)
+        setViewFocus(null)
+        window.location.hash = 'renewals'
+        break
+    }
+  }
   async function copyHandoff(project: Project) {
     try {
       await navigator.clipboard.writeText(formatHandoff(project, resources, today, language, t))
@@ -420,7 +441,8 @@ function WorkspaceApp({ query }: { query: WorkspaceQuery | undefined }) {
           </>}
           {ready && view === 'renewals' && <Renewals {...screenProps} create={create} notifications={permission} enableNotifications={() => void enableNotifications()}
             remindersEnabled={remindersEnabled} toggleReminders={toggleReminders}
-            changeCurrency={(nextCurrency) => void changeCurrency(nextCurrency)} currencyDisabled={busy} />}
+            changeCurrency={(nextCurrency) => void changeCurrency(nextCurrency)} currencyDisabled={busy}
+            filterExpiring={expiringRenewalsOnly} clearExpiringFilter={() => setExpiringRenewalsOnly(false)} />}
           {ready && view === 'projects' && <ExecutionQueue resources={resources} today={today} now={now} create={() => create('project')}
             focusCanvas={focusCanvas} logContext={setQuickLog} copyHandoff={copyHandoff}
             duplicateProject={handleDuplicateProject} duplicateDisabled={busy} focus={viewFocus?.view === 'projects' ? viewFocus : null} />}
@@ -456,7 +478,7 @@ function WorkspaceApp({ query }: { query: WorkspaceQuery | undefined }) {
         )}</div>
       </Modal>}
       {canSearch && commandPaletteOpen && <Suspense fallback={null}>
-        <CommandPalette resources={resources} onClose={() => setCommandPaletteOpen(false)} onSelectQueue={focusQueue} onSelectTopology={focusCanvas} />
+        <CommandPalette resources={resources} onClose={() => setCommandPaletteOpen(false)} onSelectQueue={focusQueue} onSelectTopology={focusCanvas} onAction={runCommand} />
       </Suspense>}
       {confirmation && <Modal close={() => { if (!busy) setConfirmation(null) }} labelledBy="confirm-heading">
         <header><h2 id="confirm-heading">{t(confirmation.title)}</h2><CloseButton onClick={() => { if (!busy) setConfirmation(null) }} /></header>

@@ -286,6 +286,9 @@ h1, h2, h3, p { margin: 0; }
 .renewal-stats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 13px; }
 .currency-row { display: flex; align-items: center; flex-wrap: wrap; gap: 9px 16px; padding: 14px; }
 .currency-row p { flex: 1 1 220px; margin: 0; color: var(--secondary); font-size: 12px; }
+.renewal-filter { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px 12px; padding: 12px 14px; }
+.renewal-filter p { display: flex; align-items: center; gap: 8px; margin: 0; color: var(--secondary); font-size: 12px; }
+.renewal-filter p svg { color: var(--warning); }
 .compact-stat, .notifications-row { display: flex; align-items: center; gap: 11px; padding: 14px; }
 .compact-stat div > span, .compact-stat strong { display: block; }
 .compact-stat div > span { color: var(--secondary); font-size: 12px; }
@@ -434,7 +437,8 @@ button.node-tag:hover { color: var(--accent); border-color: var(--accent-border)
 .command-empty { padding: 24px 12px; text-align: center; color: var(--muted); font-size: 12px; }
 .command-item { display: flex; align-items: center; gap: 10px; width: 100%; padding: 8px 10px; border: 1px solid transparent; border-radius: 6px; text-align: left; color: var(--text); transition: background .1s ease, border-color .1s ease; }
 .command-item:hover, .command-item.active { background: var(--accent-tint); border-color: var(--accent-border); }
-.command-item .kind-icon { width: 28px; height: 28px; flex-shrink: 0; }
+.command-item .kind-icon, .command-action-icon { width: 28px; height: 28px; flex-shrink: 0; }
+.command-action-icon { display: inline-grid; place-items: center; border: 1px solid var(--accent-border); border-radius: 7px; background: var(--accent-tint); color: var(--accent); }
 .command-item-main { flex: 1; min-width: 0; display: grid; gap: 2px; }
 .command-item-title { display: flex; align-items: center; gap: 8px; min-width: 0; font-size: 13px; font-weight: 640; }
 .command-item-title > span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
