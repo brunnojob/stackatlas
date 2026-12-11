@@ -57,7 +57,7 @@ Use **Duplicate** on a project card or its Topology Canvas node to reuse its con
 
 ### Quick Search Command Palette
 
-Press `Cmd+K` on macOS or `Ctrl+K` on Windows and Linux, or select **Search**. Filter by name, resource type, or domain. Use the arrow keys and `Enter` to focus a project in the Execution Queue or center a node and open its inspector in the Topology Canvas.
+Press `Cmd+K` on macOS or `Ctrl+K` on Windows and Linux, or select **Search**. Fuzzy search projects, domains, databases, services, subscriptions, and queued tasks by name, type, or domain. Quick actions create a project, export a JSON backup, toggle the theme, or filter renewals expiring within 14 days. Use the arrow keys and `Enter` to run an action or focus a project in the Execution Queue or center a node and open its inspector in the Topology Canvas.
 
 ### Localized Starter Workspace Templates
 
