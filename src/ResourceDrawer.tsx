@@ -8,6 +8,7 @@ import { Badge, CloseButton, KindIcon, Modal, kindIcons } from './ui'
 import { demoText } from './demo'
 import { LastTouched } from './ProjectContext'
 import { formatArchitecture, type ArchitectureFormat } from './architecture'
+import { EndpointHealth } from './EndpointHealth'
 
 function Field({ label, children }: { label: string; children: ReactElement<{ 'aria-labelledby'?: string }> }) {
   const labelId = useId()
@@ -111,6 +112,7 @@ export function ResourceDrawer({ resource, existing, resources, today, now, clos
         nextSteps: 'Next step', pauseReason: 'Pause reason', databaseIds: 'Linked databases', serviceIds: 'Linked services', subscriptionIds: 'Linked subscriptions',
         engine: 'Engine', environment: 'Environment', provider: 'Provider', cycle: 'Billing cycle',
         amount: 'Amount ({currency})', billsOn: 'Next billing date', notes: 'Notes', serviceType: 'Service type',
+        url: 'Endpoint URL',
       } as const
       const field = labels[String(issue.path[0]) as keyof typeof labels] ?? 'Resource'
       setError(t('Invalid value at {field}. {detail}', {
@@ -148,6 +150,7 @@ export function ResourceDrawer({ resource, existing, resources, today, now, clos
       <form className="drawer-form" noValidate onSubmit={submit}>
         <div className="drawer-body">
           {error && <p role="alert" className="form-error">{error}</p>}
+          {existing && <EndpointHealth resource={draft} />}
           <fieldset className="form-fields" disabled={working}>
             {draft.kind === 'project' && <>
               <Field label={t('Next step')}><textarea maxLength={contextLimit} value={demoText(draft.id, draft.nextSteps, t)} onChange={(event) => setDraft({ ...draft, nextSteps: event.target.value })} rows={3} /></Field>
@@ -184,6 +187,7 @@ export function ResourceDrawer({ resource, existing, resources, today, now, clos
                 <Field label={t('Environment')}><Choices options={environments} value={draft.environment} onChange={(value) => setDraft({ ...draft, environment: value as typeof draft.environment })} /></Field>
               </div>
               <Field label={t('Status')}><Choices options={databaseStatuses} value={draft.status} onChange={(value) => setDraft({ ...draft, status: value as typeof draft.status })} /></Field>
+              <Field label={t('Endpoint URL')}><input type="url" maxLength={500} value={draft.url ?? ''} onChange={(event) => setDraft({ ...draft, url: event.target.value })} placeholder="https://api.example.com/health" /></Field>
               <Links title={t('Linked subscriptions')} options={subscriptions} selected={draft.subscriptionIds} onChange={(subscriptionIds) => setDraft({ ...draft, subscriptionIds })} />
             </>}
             {draft.kind === 'database' && <>

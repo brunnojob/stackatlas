@@ -33,6 +33,16 @@ const repositorySchema = z.string().trim().max(500).refine((value) => {
   }
 }, 'Use an HTTP or HTTPS repository URL without credentials, query parameters, or a fragment.')
 
+const endpointSchema = z.string().trim().max(500).refine((value) => {
+  if (!value) return true
+  try {
+    const url = new URL(value)
+    return url.protocol === 'https:' && !url.username && !url.password
+  } catch {
+    return false
+  }
+}, 'Use an HTTPS URL without credentials.')
+
 const domainSchema = z.strictObject({
   ...commonFields,
   kind: z.literal('domain'),
@@ -88,6 +98,7 @@ const serviceSchema = z.strictObject({
   environment: z.enum(environments),
   status: z.enum(databaseStatuses),
   subscriptionIds: linkIds,
+  url: endpointSchema.optional(),
 })
 
 export const resourceSchema = z.discriminatedUnion('kind', [domainSchema, projectSchema, databaseSchema, serviceSchema, subscriptionSchema])
@@ -176,7 +187,7 @@ export function makeResource(kind: ResourceKind, today: string): Resource {
     case 'domain': return { ...common, kind, registrar: '', expiresOn: today, autoRenew: false, annualCost: 0, projectId: null }
     case 'project': return { ...common, kind, status: 'In progress', stack: '', repository: '', nextSteps: '', databaseIds: [], subscriptionIds: [] }
     case 'database': return { ...common, kind, engine: 'PostgreSQL', environment: 'Prod', status: 'Healthy', subscriptionIds: [] }
-    case 'service': return { ...common, kind, serviceType: 'Worker', environment: 'Staging', status: 'Healthy', subscriptionIds: [] }
+    case 'service': return { ...common, kind, serviceType: 'Worker', environment: 'Staging', status: 'Healthy', subscriptionIds: [], url: '' }
     case 'subscription': return { ...common, kind, provider: '', cycle: 'Monthly', amount: 0, billsOn: today }
   }
 }

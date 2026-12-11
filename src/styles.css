@@ -207,6 +207,12 @@ h1, h2, h3, p { margin: 0; }
 .badge[data-tone="critical"] { --badge-text: var(--critical); }
 .badge[data-tone="progress"] { --badge-text: var(--progress); }
 .badge[data-tone="muted"] { --badge-text: var(--secondary); }
+.endpoint-health { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; width: 100%; }
+.endpoint-check { min-height: 26px; padding: 3px 7px; font-size: 9.5px; }
+.endpoint-badge { --badge-text: var(--success); --badge-bg: color-mix(in srgb, var(--badge-text) 12%, var(--surface)); --badge-border: color-mix(in srgb, var(--badge-text) 25%, var(--border)); display: inline-flex; align-items: center; gap: 4px; padding: 3px 6px; border: 1px solid var(--badge-border); border-radius: 4px; background: var(--badge-bg); color: var(--badge-text); font-size: 9px; line-height: 1.15; letter-spacing: .022em; text-transform: uppercase; white-space: nowrap; }
+.endpoint-badge[data-state="online"] { --badge-text: var(--success); }
+.endpoint-badge[data-state="unreachable"] { --badge-text: var(--critical); }
+.endpoint-badge[data-state="cors"] { --badge-text: var(--warning); }
 
 .panel-header { display: flex; justify-content: space-between; align-items: center; gap: 12px; min-height: 52px; padding: 8px 14px; border-bottom: 1px solid var(--border); }
 .panel-heading { display: flex; align-items: center; flex-wrap: wrap; gap: 9px; min-width: 0; }
