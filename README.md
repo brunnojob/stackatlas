@@ -37,10 +37,19 @@ Use Node.js 22.12 or later. The CLI opens `http://localhost:4173` and uses the n
 <details>
 <summary>CLI options</summary>
 
-Use `--port` to set the starting port and `--no-open` to skip opening your browser.
+Use `--port` to set the starting port and `--no-open` to skip opening your browser. The `PORT` environment variable sets the same starting port when `--port` is not given; `--port` takes precedence over `PORT`, and both take precedence over the default port `4173`. If the starting port is busy, the CLI uses the next free loopback port.
 
 ```sh
 npx stackatlas --port 4300 --no-open
+PORT=4300 npx stackatlas --no-open
+```
+
+Run `doctor` to check your environment before starting the server. It prints the Node.js version (StackAtlas requires Node.js 22.12 or later), the local storage location, and whether the configured port is free or in use. Local storage is your browser's IndexedDB database `stackatlas` for the `http://localhost:<port>` origin — there is no server-side data file, so reuse the same port or export and import a backup to move a workspace between ports.
+
+```sh
+npx stackatlas doctor
+npx stackatlas doctor --port 4300
+PORT=4300 npx stackatlas doctor
 ```
 
 </details>
