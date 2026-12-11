@@ -3,6 +3,7 @@ import { Background, BackgroundVariant, Handle, MarkerType, Position, ReactFlow,
 import { ArrowUpRight, Copy, Crosshair, GitFork, List, Maximize, Minus, Network, Plus } from 'lucide-react'
 import { getStatus, kindLabels, resourceKinds, type Project, type Resource, type ResourceKind, type Status } from './model'
 import { Badge, EmptyState, KindIcon, kindIcons } from './ui'
+import { EndpointHealth } from './EndpointHealth'
 import { displayChoice, type Message, type Translator } from './i18n'
 import { usePreferences } from './preferences'
 import { demoText } from './demo'
@@ -63,6 +64,7 @@ const GraphNode = memo(function GraphNode({ data }: NodeProps<ResourceNode>) {
         )}
       </div>
       <Badge status={status} />
+      <EndpointHealth resource={resource} />
       {nextStep && <div className="node-next-step" title={nextStep}>{nextStep}</div>}
       {outgoing && <Handle type="source" position={Position.Right} />}
     </div>
