@@ -67,9 +67,9 @@ The importer reads declarations locally and does not run Compose or Terraform, r
 
 ### Localized Starter Workspace Templates
 
-Open **Workspace templates** and select **Indie SaaS**, **Self-Hosted Homelab**, or **Multi-Env App**. Each preset adds a project with a next step and linked infrastructure in one click. Templates are available in English and Brazilian Portuguese and add records alongside your existing workspace data in IndexedDB. The example costs are illustrative.
+Open **Load Starter Template** (or **Workspace templates**) and select **Indie SaaS** (Next.js + Postgres + Vercel), **Self-Hosted Docker Stack**, or **IoT / Embedded Pipeline**. Each preset adds a project with a next step and linked infrastructure in one click. Templates are available in English and Brazilian Portuguese and add records alongside your existing workspace data in IndexedDB. The example costs are illustrative.
 
-Your workspace starts empty. Use **Add project** to add your own data, **Workspace templates** to add a starter stack, or **Load Demo Stack** to explore three sample projects and their linked resources. Loading the demo asks for confirmation if the workspace already contains resources. **Reset** clears the workspace, and it stays empty on reload.
+Your workspace starts empty. Use **Add project** to add your own data, **Load Starter Template** to add a curated starter stack, or **Load Demo Stack** to explore three sample projects and their linked resources. The starter selector appears when the workspace or canvas is empty. Loading the demo asks for confirmation if the workspace already contains resources. **Reset** clears the workspace, and it stays empty on reload.
 
 <details>
 <summary>Topology, renewals, and preferences</summary>

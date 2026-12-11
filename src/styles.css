@@ -355,6 +355,8 @@ button.node-tag:hover { color: var(--accent); border-color: var(--accent-border)
 .empty-state h2 { font-size: 15px; font-weight: 680; }
 .empty-state p { color: var(--secondary); font-size: 12px; max-width: 330px; }
 .empty-state .button { margin-top: 4px; }
+.empty-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; margin-top: 4px; }
+.empty-actions .button { margin-top: 0; }
 .empty-icon { display: grid; place-items: center; width: 47px; height: 47px; border: 1px solid var(--accent-border); border-radius: 10px; color: var(--accent); background: var(--accent-tint); }
 .empty-inline { color: var(--muted); padding: 9px; font-size: 11px; }
 

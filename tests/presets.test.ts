@@ -1,0 +1,45 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { presets, makePreset } from '../src/presets'
+import { exportSchema } from '../src/model'
+
+const t = (s: string) => s
+
+test('starter presets match required curated templates', () => {
+  assert.deepEqual(presets.map((p) => p.label), [
+    'Indie SaaS',
+    'Self-Hosted Docker Stack',
+    'IoT / Embedded Pipeline',
+  ])
+  const indie = presets.find((p) => p.label === 'Indie SaaS')
+  assert.ok(indie)
+  assert.equal(indie.stack, 'Next.js · Postgres · Vercel')
+})
+
+test('makePreset creates an editable starter project with linked resources', () => {
+  const now = new Date('2026-01-01T00:00:00.000Z')
+  const resources = makePreset(presets[0], t as never, now)
+  const parsed = exportSchema.safeParse({
+    format: 'stackatlas',
+    version: 1,
+    exportedAt: now.toISOString(),
+    resources,
+  })
+  assert.equal(parsed.success, true)
+
+  const project = resources.find((r) => r.kind === 'project')
+  const domain = resources.find((r) => r.kind === 'domain')
+  const db = resources.find((r) => r.kind === 'database')
+  const service = resources.find((r) => r.kind === 'service')
+  const sub = resources.find((r) => r.kind === 'subscription')
+  assert.ok(project && domain && db && service && sub)
+  assert.equal(project.name, 'Indie SaaS')
+  assert.equal(project.nextSteps.length > 0, true)
+  assert.deepEqual(project.databaseIds, [db.id])
+  assert.deepEqual(project.serviceIds, [service.id])
+  assert.equal(domain.projectId, project.id)
+  assert.deepEqual(db.subscriptionIds, [sub.id])
+  assert.deepEqual(service.subscriptionIds, [sub.id])
+  // template is just normal workspace data (no special flag) so it can be edited/cleared like any resource
+  assert.equal('template' in project, false)
+})
