@@ -491,3 +491,8 @@ button.node-tag:hover { color: var(--accent); border-color: var(--accent-border)
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { scroll-behavior: auto !important; transition-duration: .01ms !important; }
 }
+
+.infrastructure-preview-list { display: grid; gap: 5px; list-style: none; max-height: min(32dvh, 220px); overflow: auto; margin: 12px 0; padding: 2px; }
+.infrastructure-preview-list li { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 8px; align-items: center; padding: 4px; }
+.infrastructure-preview-list li span { overflow-wrap: anywhere; }
+.infrastructure-preview-list small { color: var(--secondary); }

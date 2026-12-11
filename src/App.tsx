@@ -18,6 +18,9 @@ import { ResourceDrawer } from './ResourceDrawer'
 import { CloseButton, KindIcon, Modal } from './ui'
 import { shortcutGuide, viewShortcuts, workspaceShortcut } from './shortcuts'
 
+import { readInfrastructureFile } from './infrastructureImport'
+import { infrastructureErrorMessage, InfrastructurePreview } from './InfrastructurePreview'
+
 const CommandPalette = lazy(() => import('./CommandPalette'))
 
 const views = {
@@ -123,10 +126,12 @@ function WorkspaceApp({ query }: { query: WorkspaceQuery | undefined }) {
   const [decryptPassphrase, setDecryptPassphrase] = useState('')
   const [decryptError, setDecryptError] = useState<Message | null>(null)
   const input = useRef<HTMLInputElement>(null)
+  const infrastructureInput = useRef<HTMLInputElement>(null)
+  const [infrastructurePreview, setInfrastructurePreview] = useState<Awaited<ReturnType<typeof readInfrastructureFile>> | null>(null)
 
   const resources = query?.workspace?.resources ?? emptyResources
   const ready = Boolean(query?.workspace && !query.error)
-  const canSearch = ready && !busy && !selection && !quickLog && !showTemplates && !confirmation && !showShortcuts
+  const canSearch = ready && !busy && !selection && !quickLog && !showTemplates && !confirmation && !showShortcuts && !infrastructurePreview
   const today = localDate(new Date(now))
   const active = views[view]
 
@@ -322,6 +327,21 @@ function WorkspaceApp({ query }: { query: WorkspaceQuery | undefined }) {
     }
   }
 
+  async function importInfrastructure(event: ChangeEvent<HTMLInputElement>) {
+    const file = event.target.files?.[0]
+    event.target.value = ''
+    if (!file || busy || !ready) return
+
+    setBusy(true)
+    try {
+      setInfrastructurePreview(await readInfrastructureFile(file))
+    } catch (error) {
+      setToast({ message: infrastructureErrorMessage(error), error: true })
+    } finally {
+      setBusy(false)
+    }
+  }
+
   async function confirmEncryptedExport() {
     if (!passphrase) { setPassphraseError('Enter a passphrase.'); return }
     if (passphrase !== passphraseConfirm) { setPassphraseError('Passphrases do not match.'); return }
@@ -336,6 +356,22 @@ function WorkspaceApp({ query }: { query: WorkspaceQuery | undefined }) {
     } catch (error) {
       if (error instanceof Error && error.message === 'A passphrase is required.') setPassphraseError(error.message as Message)
       else setToast({ message: 'The browser could not encrypt this workspace.', error: true })
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function appendInfrastructure(additions: Resource[]) {
+    if (busy) return
+    setBusy(true)
+    try {
+      await appendWorkspaceResources(additions)
+      setInfrastructurePreview(null)
+      setToast({ message: 'Infrastructure added' })
+      if (view !== 'projects') window.location.hash = 'projects'
+    } catch {
+      setInfrastructurePreview(null)
+      setToast({ message: 'The browser could not update this workspace.', error: true })
     } finally {
       setBusy(false)
     }
@@ -456,6 +492,8 @@ function WorkspaceApp({ query }: { query: WorkspaceQuery | undefined }) {
             <button className="button" type="button" disabled={!ready || busy} onClick={() => { setEncryptExport(true); setPassphrase(''); setPassphraseConfirm(''); setPassphraseError(null) }}>{t('Export encrypted JSON')}</button>
             <button className="button" type="button" disabled={!ready || busy} onClick={() => input.current?.click()}><ArrowUpToLine size={15} />{t('Import JSON')}</button>
             <input ref={input} className="hidden" type="file" accept=".json,application/json" aria-label={t('Choose JSON backup')} onChange={(event) => void importFile(event)} />
+            <button className="button" type="button" disabled={!ready || busy} onClick={() => infrastructureInput.current?.click()}><ArrowUpToLine size={15} />{t('Import infrastructure')}</button>
+            <input ref={infrastructureInput} className="hidden" type="file" accept=".tfstate,.yaml,.yml" aria-label={t('Choose infrastructure file')} onChange={(event) => void importInfrastructure(event)} />
             <button className="button reset-button" type="button" disabled={!ready || busy} onClick={() => setConfirmation({ title: 'Reset the workspace?', detail: 'This clears all resources and reminder history in this browser. Export JSON first to keep a backup.', label: 'Reset workspace', replacement: { resources: [] }, message: 'Workspace reset', destructive: true })}><RotateCcw size={14} />{t('Reset')}</button>
           </div>
         </header>
@@ -518,6 +556,7 @@ function WorkspaceApp({ query }: { query: WorkspaceQuery | undefined }) {
       {canSearch && commandPaletteOpen && <Suspense fallback={null}>
         <CommandPalette resources={resources} onClose={() => setCommandPaletteOpen(false)} onSelectQueue={focusQueue} onSelectTopology={focusCanvas} />
       </Suspense>}
+      {infrastructurePreview && <InfrastructurePreview preview={infrastructurePreview} busy={busy} close={() => { if (!busy) setInfrastructurePreview(null) }} add={(additions) => void appendInfrastructure(additions)} />}
       {confirmation && <Modal close={() => { if (!busy) setConfirmation(null) }} labelledBy="confirm-heading">
         <header><h2 id="confirm-heading">{t(confirmation.title)}</h2><CloseButton onClick={() => { if (!busy) setConfirmation(null) }} /></header>
         <p>{t(confirmation.detail, { count: confirmation.replacement.resources.length, currency: confirmation.replacement.currency ?? currency })}</p>

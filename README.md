@@ -59,6 +59,12 @@ Use **Duplicate** on a project card or its Topology Canvas node to reuse its con
 
 Press `Cmd+K` on macOS or `Ctrl+K` on Windows and Linux, or select **Search**. Filter by name, resource type, or domain. Use the arrow keys and `Enter` to focus a project in the Execution Queue or center a node and open its inspector in the Topology Canvas.
 
+### Import infrastructure locally
+
+Choose **Import infrastructure** and select a Docker Compose YAML file or a Terraform v4 `.tfstate` file (up to 1 MiB and 100 imported resources). Review the generated project and linked resources, choose an environment, then confirm **Add to workspace**. Import appends records without replacing existing entries; cancel makes no changes. Imported statuses start as paused because this does not monitor the resources.
+
+The importer reads declarations locally and does not run Compose or Terraform, resolve YAML aliases or includes, or save the source file, image names, environment variables, provider settings, outputs, or instance attributes. Keep original state files private: they may contain credentials, and declaration names are visible in the preview and in workspace exports. Terraform imports a subset of common AWS, Google Cloud and Azure databases, caches, functions and services. Edges connect the project to its generated resources; service-to-service dependencies and Terraform instance-level relationships are not imported.
+
 ### Localized Starter Workspace Templates
 
 Open **Workspace templates** and select **Indie SaaS**, **Self-Hosted Homelab**, or **Multi-Env App**. Each preset adds a project with a next step and linked infrastructure in one click. Templates are available in English and Brazilian Portuguese and add records alongside your existing workspace data in IndexedDB. The example costs are illustrative.
