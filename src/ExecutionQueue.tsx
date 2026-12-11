@@ -16,6 +16,7 @@ type QueueActions = {
   focusCanvas: (resource: Resource) => void
   logContext: (project: Project) => void
   copyHandoff: (project: Project) => void
+  copyMarkdown: (project: Project, options?: { showCost?: boolean; showDomains?: boolean; showPaused?: boolean }) => void
   duplicateProject: (project: Project) => void
   duplicateDisabled: boolean
 }
@@ -64,6 +65,7 @@ function ProjectCard({ project, resources, now, today, focus, actions }: {
       <button className="button primary" type="button" onClick={() => actions.logContext(project)}><Zap size={15} />{t('Quick log context')}</button>
       <button className="button" type="button" onClick={() => actions.focusCanvas(project)}><Crosshair size={15} />{t('Focus on canvas')}</button>
       <button className="button" type="button" onClick={() => actions.copyHandoff(project)}><ClipboardCopy size={15} />{t('Copy handoff note')}</button>
+      <button className="button" type="button" onClick={() => actions.copyMarkdown(project)}><ClipboardCopy size={15} />{t('Copy as Markdown')}</button>
       <button className="button" type="button" disabled={actions.duplicateDisabled} onClick={() => actions.duplicateProject(project)}><Copy size={15} />{t('Duplicate')}</button>
     </div>
   </article>
