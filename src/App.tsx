@@ -5,7 +5,7 @@ import { appendWorkspaceResources, deleteResource, duplicateProject, initializeW
 import { defaultCurrency, kindLabels, localDate, makeResource, resourceKinds, type Currency, type Project, type Resource, type ResourceKind } from './model'
 import { makeDemo } from './demo'
 import { makePreset, presets } from './presets'
-import { describeBackupError, exportWorkspace, readBackup } from './files'
+import { describeBackupError, EncryptedBackupError, exportWorkspace, exportWorkspaceEncrypted, readBackup, readBackupFile, type EncryptedBackup } from './files'
 import { checkReminders } from './reminders'
 import type { Language, Message } from './i18n'
 import { PreferencesProvider, themes, usePreferences } from './preferences'
@@ -118,6 +118,13 @@ function WorkspaceApp({ query }: { query: WorkspaceQuery | undefined }) {
     try { return localStorage.getItem(shortcutPreference) !== 'off' } catch { return true }
   })
   const [showTemplates, setShowTemplates] = useState(false)
+  const [encryptExport, setEncryptExport] = useState(false)
+  const [passphrase, setPassphrase] = useState('')
+  const [passphraseConfirm, setPassphraseConfirm] = useState('')
+  const [passphraseError, setPassphraseError] = useState<Message | null>(null)
+  const [decrypting, setDecrypting] = useState<{ backup: EncryptedBackup; fileName: string } | null>(null)
+  const [decryptPassphrase, setDecryptPassphrase] = useState('')
+  const [decryptError, setDecryptError] = useState<Message | null>(null)
   const input = useRef<HTMLInputElement>(null)
   const infrastructureInput = useRef<HTMLInputElement>(null)
   const [infrastructurePreview, setInfrastructurePreview] = useState<Awaited<ReturnType<typeof readInfrastructureFile>> | null>(null)
@@ -283,7 +290,40 @@ function WorkspaceApp({ query }: { query: WorkspaceQuery | undefined }) {
         await replace(imported, 'Workspace imported')
       }
     } catch (error) {
+      if (error instanceof EncryptedBackupError) {
+        setDecrypting({ backup: error.backup, fileName: file.name })
+        setDecryptPassphrase('')
+        setDecryptError(null)
+        return
+      }
       setToast({ message: 'Import failed. {detail}', error: true, backupError: error })
+    }
+  }
+
+  async function confirmEncryptedImport() {
+    if (!decrypting) return
+    setBusy(true)
+    try {
+      const imported = await readBackupFile(new File([JSON.stringify(decrypting.backup)], decrypting.fileName, { type: 'application/json' }), decryptPassphrase)
+      if (resources.length) {
+        setDecrypting(null)
+        setDecryptPassphrase('')
+        setDecryptError(null)
+        setConfirmation({ title: 'Import this backup?', detail: 'This backup will replace your saved workspace with {count} resources in {currency}.', label: 'Import JSON', replacement: imported, message: 'Workspace imported' })
+      } else {
+        await replace(imported, 'Workspace imported')
+        setDecrypting(null)
+        setDecryptPassphrase('')
+        setDecryptError(null)
+      }
+    } catch (error) {
+      if (error instanceof Error && (error.message === 'A passphrase is required.' || error.message === 'The passphrase is incorrect or the backup is corrupted.' || error.message === 'The encrypted backup is invalid.')) {
+        setDecryptError(error.message as Message)
+      } else {
+        setToast({ message: 'Import failed. {detail}', error: true, backupError: error })
+      }
+    } finally {
+      setBusy(false)
     }
   }
 
@@ -297,6 +337,25 @@ function WorkspaceApp({ query }: { query: WorkspaceQuery | undefined }) {
       setInfrastructurePreview(await readInfrastructureFile(file))
     } catch (error) {
       setToast({ message: infrastructureErrorMessage(error), error: true })
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function confirmEncryptedExport() {
+    if (!passphrase) { setPassphraseError('Enter a passphrase.'); return }
+    if (passphrase !== passphraseConfirm) { setPassphraseError('Passphrases do not match.'); return }
+    setBusy(true)
+    try {
+      await exportWorkspaceEncrypted(resources, currency, passphrase)
+      setEncryptExport(false)
+      setPassphrase('')
+      setPassphraseConfirm('')
+      setPassphraseError(null)
+      setToast({ message: 'Workspace exported (encrypted)' })
+    } catch (error) {
+      if (error instanceof Error && error.message === 'A passphrase is required.') setPassphraseError(error.message as Message)
+      else setToast({ message: 'The browser could not encrypt this workspace.', error: true })
     } finally {
       setBusy(false)
     }
@@ -430,6 +489,7 @@ function WorkspaceApp({ query }: { query: WorkspaceQuery | undefined }) {
             <button className="button" type="button" disabled={!ready || busy} onClick={() => setShowTemplates(true)}>{t('Workspace templates')}</button>
             <button className="button demo-button" type="button" disabled={!ready || busy} onClick={loadDemo}><FlaskConical size={15} />{t('Load Demo Stack')}</button>
             <button className="button" type="button" disabled={!ready || busy} onClick={() => { exportWorkspace(resources, currency); setToast({ message: 'Workspace exported' }) }}><ArrowDownToLine size={15} />{t('Export JSON')}</button>
+            <button className="button" type="button" disabled={!ready || busy} onClick={() => { setEncryptExport(true); setPassphrase(''); setPassphraseConfirm(''); setPassphraseError(null) }}>{t('Export encrypted JSON')}</button>
             <button className="button" type="button" disabled={!ready || busy} onClick={() => input.current?.click()}><ArrowUpToLine size={15} />{t('Import JSON')}</button>
             <input ref={input} className="hidden" type="file" accept=".json,application/json" aria-label={t('Choose JSON backup')} onChange={(event) => void importFile(event)} />
             <button className="button" type="button" disabled={!ready || busy} onClick={() => infrastructureInput.current?.click()}><ArrowUpToLine size={15} />{t('Import infrastructure')}</button>
@@ -501,6 +561,22 @@ function WorkspaceApp({ query }: { query: WorkspaceQuery | undefined }) {
         <header><h2 id="confirm-heading">{t(confirmation.title)}</h2><CloseButton onClick={() => { if (!busy) setConfirmation(null) }} /></header>
         <p>{t(confirmation.detail, { count: confirmation.replacement.resources.length, currency: confirmation.replacement.currency ?? currency })}</p>
         <div className="confirm-actions"><button type="button" className="button" autoFocus disabled={busy} onClick={() => setConfirmation(null)}>{t('Cancel')}</button><button type="button" className={confirmation.destructive ? 'button danger' : 'button primary'} disabled={busy} onClick={() => void replace(confirmation.replacement, confirmation.message)}>{t(confirmation.label)}</button></div>
+      </Modal>}
+      {encryptExport && <Modal close={() => { if (!busy) { setEncryptExport(false); setPassphraseError(null) } }} labelledBy="encrypt-heading">
+        <header><h2 id="encrypt-heading">{t('Export encrypted backup')}</h2><CloseButton onClick={() => { if (!busy) { setEncryptExport(false); setPassphraseError(null) } }} /></header>
+        <p>{t('Encrypt this backup with a passphrase. Keep the passphrase safe: it cannot be recovered, and the backup cannot be decrypted without it.')}</p>
+        <label className="field"><span>{t('Passphrase')}</span><input type="password" autoComplete="new-password" value={passphrase} disabled={busy} onChange={(event) => { setPassphrase(event.target.value); setPassphraseError(null) }} /></label>
+        <label className="field"><span>{t('Confirm passphrase')}</span><input type="password" autoComplete="new-password" value={passphraseConfirm} disabled={busy} onChange={(event) => { setPassphraseConfirm(event.target.value); setPassphraseError(null) }} /></label>
+        {passphraseError && <p className="notice" role="alert">{t(passphraseError)}</p>}
+        <div className="confirm-actions"><button type="button" className="button" disabled={busy} onClick={() => { setEncryptExport(false); setPassphraseError(null) }}>{t('Cancel')}</button><button type="button" className="button primary" disabled={busy} onClick={() => void confirmEncryptedExport()}>{t('Export encrypted JSON')}</button></div>
+      </Modal>}
+      {decrypting && <Modal close={() => { if (!busy) { setDecrypting(null); setDecryptError(null) } }} labelledBy="decrypt-heading">
+        <header><h2 id="decrypt-heading">{t('Decrypt backup')}</h2><CloseButton onClick={() => { if (!busy) { setDecrypting(null); setDecryptError(null) } }} /></header>
+        <p>{t('This backup is encrypted. Enter the passphrase to decrypt it.')}</p>
+        <p className="muted">{decrypting.fileName}</p>
+        <label className="field"><span>{t('Passphrase')}</span><input type="password" autoComplete="current-password" value={decryptPassphrase} disabled={busy} onChange={(event) => { setDecryptPassphrase(event.target.value); setDecryptError(null) }} /></label>
+        {decryptError && <p className="notice" role="alert">{t(decryptError)}</p>}
+        <div className="confirm-actions"><button type="button" className="button" disabled={busy} onClick={() => { setDecrypting(null); setDecryptError(null) }}>{t('Cancel')}</button><button type="button" className="button primary" disabled={busy} onClick={() => void confirmEncryptedImport()}>{t('Import JSON')}</button></div>
       </Modal>}
       {toast && <div className="toast" role={toast.error ? 'alert' : 'status'}>{!toast.error && <Check size={17} />}<span>{t(toast.message, { detail: describeBackupError(toast.backupError, t) })}</span><CloseButton onClick={() => setToast(null)} /></div>}
     </div>
