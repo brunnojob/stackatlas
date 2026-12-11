@@ -11,6 +11,13 @@ import { parseArgs } from 'node:util'
 
 const loopbackHosts = ['127.0.0.1', '::1']
 const unavailableHostCodes = ['EADDRNOTAVAIL', 'EAFNOSUPPORT', 'EPROTONOSUPPORT']
+const defaultPort = 4173
+const minimumNodeVersion = [22, 12, 0]
+const usage = 'Usage: stackatlas [--port <port>] [--no-open]\n'
+  + '       stackatlas doctor [--port <port>]\n\n'
+  + 'Serves the bundled app on localhost. Default port: 4173.\n'
+  + 'Set --port or the PORT environment variable to use a different starting port.\n'
+  + 'Run "stackatlas doctor" to check the Node.js version, local storage, and port status.'
 const contentTypes = {
   '.css': 'text/css; charset=utf-8',
   '.html': 'text/html; charset=utf-8',
@@ -96,6 +103,73 @@ async function serve(request, response, directory) {
     .pipe(response)
 }
 
+function parsePort(raw, source) {
+  const port = Number(raw)
+  if (!/^\d+$/.test(raw) || port < 1 || port > 65535) {
+    throw new Error(source === 'PORT'
+      ? 'PORT must be an integer from 1 to 65535.'
+      : '--port must be an integer from 1 to 65535.')
+  }
+  return port
+}
+
+function resolvePort(values) {
+  if (values.port !== undefined) return { port: parsePort(values.port, '--port'), source: '--port' }
+  if (process.env.PORT) return { port: parsePort(process.env.PORT, 'PORT'), source: 'PORT' }
+  return { port: defaultPort, source: 'default' }
+}
+
+async function checkPort(port) {
+  const listeners = []
+  try {
+    for (const host of loopbackHosts) {
+      const server = createServer()
+      try {
+        await once(server.listen(port, host), 'listening')
+        listeners.push(server)
+      } catch (error) {
+        if (error.code === 'EADDRINUSE') return 'in use'
+        if (!unavailableHostCodes.includes(error.code)) throw error
+      }
+    }
+    return listeners.length ? 'free' : 'unavailable'
+  } finally {
+    await Promise.all(listeners.map((server) => new Promise((done) => server.close(done))))
+  }
+}
+
+function nodeVersionSupported() {
+  const version = process.version.replace(/^v/, '').split('.').map(Number)
+  return minimumNodeVersion.every((minimum, index) => {
+    const current = version[index] ?? 0
+    const higher = version.slice(0, index).some((part, partIndex) => part > minimumNodeVersion[partIndex])
+    return higher || current >= minimum
+  })
+}
+
+async function doctor({ port, source }) {
+  const distPath = resolve(fileURLToPath(new URL('../dist/', import.meta.url)))
+  const directory = await realpath(distPath).catch(() => null)
+  let buildStatus = 'missing (run npm run build in a source checkout or reinstall the npm package)'
+  if (directory) {
+    try {
+      if (await findFile(directory, '/index.html')) buildStatus = 'present'
+    } catch { /* Report the build as missing instead of failing the check. */ }
+  }
+
+  const origin = `http://localhost:${port}`
+  console.log([
+    'StackAtlas doctor',
+    '',
+    `Node version: ${process.version} (required: >=${minimumNodeVersion.join('.')})${nodeVersionSupported() ? '' : ' — unsupported, upgrade Node.js'}`,
+    `Local storage path: browser IndexedDB database "stackatlas" for ${origin} (stored by your browser for this origin; there is no server-side data file)`,
+    `Bundled app path: ${directory ?? distPath} (${buildStatus})`,
+    `Port: ${port} (from ${source})`,
+    `Port status: ${await checkPort(port)}`,
+    `URL: ${origin}`,
+  ].join('\n'))
+}
+
 async function listenFrom(port, handleRequest) {
   for (let candidate = port; candidate <= 65535; candidate += 1) {
     const listeners = []
@@ -136,22 +210,31 @@ function openBrowser(url) {
 }
 
 async function main() {
-  const { values } = parseArgs({
+  const { values, positionals } = parseArgs({
     options: {
-      port: { type: 'string', default: '4173' },
+      port: { type: 'string' },
       'no-open': { type: 'boolean' },
       help: { type: 'boolean', short: 'h' },
     },
+    allowPositionals: true,
   })
 
   if (values.help) {
-    console.log('Usage: stackatlas [--port <port>] [--no-open]\n\nServes the bundled app on localhost. Default port: 4173.')
+    console.log(usage)
     return
   }
 
-  const port = Number(values.port)
-  if (!/^\d+$/.test(values.port) || port < 1 || port > 65535) {
-    throw new Error('--port must be an integer from 1 to 65535.')
+  if (positionals.length > 1 || (positionals.length === 1 && positionals[0] !== 'doctor')) {
+    throw new Error(positionals[0] === 'doctor'
+      ? 'doctor does not take additional arguments.'
+      : `Unknown command "${positionals[0]}". ${usage}`)
+  }
+
+  const { port, source } = resolvePort(values)
+
+  if (positionals[0] === 'doctor') {
+    await doctor({ port, source })
+    return
   }
 
   const directory = await realpath(fileURLToPath(new URL('../dist/', import.meta.url))).catch(() => null)
