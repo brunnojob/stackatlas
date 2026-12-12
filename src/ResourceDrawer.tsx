@@ -1,9 +1,10 @@
 import { cloneElement, useEffect, useId, useState, type FormEvent, type ReactElement } from 'react'
-import { ArrowUpRight, CalendarDays, ClipboardCopy, FolderKanban, Save, Trash2, Zap } from 'lucide-react'
+import { ArrowUpRight, CalendarDays, ClipboardCopy, FolderKanban, Save, Sparkles, Trash2, Zap } from 'lucide-react'
 import { exportReminder } from './files'
 import { displayChoice, displayError } from './i18n'
+import { inferNodeFromUrl, type InferredNode } from './inferNodeFromUrl'
 import { usePreferences } from './preferences'
-import { contextLimit, cycles, databaseStatuses, engines, environments, getStatus, isRenewal, kindLabels, projectLinks, projectStatuses, resourceSchema, serviceTypes, type Currency, type Project, type Resource } from './model'
+import { contextLimit, cycles, databaseStatuses, engines, environments, getStatus, isRenewal, kindLabels, makeResource, projectLinks, projectStatuses, resourceKinds, resourceSchema, serviceTypes, type Currency, type Project, type Resource, type ResourceKind } from './model'
 import { Badge, CloseButton, KindIcon, Modal, kindIcons } from './ui'
 import { demoText } from './demo'
 import { LastTouched } from './ProjectContext'
@@ -56,6 +57,7 @@ export function ResourceDrawer({ resource, existing, resources, today, now, clos
   const { t, language, currency } = usePreferences()
   const [editCurrency] = useState(currency)
   const [draft, setDraft] = useState(resource)
+  const [confirmApply, setConfirmApply] = useState(false)
   const [error, setError] = useState('')
   const [working, setWorking] = useState(false)
   const [confirmDelete, setConfirmDelete] = useState(false)
@@ -75,6 +77,79 @@ export function ResourceDrawer({ resource, existing, resources, today, now, clos
     linked.id === draft.id || (draft.kind === 'subscription' && 'subscriptionIds' in linked && linked.subscriptionIds.includes(draft.id))
   )))
   const closeIfIdle = () => { if (!working) close() }
+  const inferred = !existing ? inferNodeFromUrl(draft.name) : null
+
+  function switchKind(nextKind: ResourceKind, current: Resource): Resource {
+    if (current.kind === nextKind) return current
+    const fresh = makeResource(nextKind, today)
+    const base = { ...fresh, id: current.id, name: current.name, notes: current.notes }
+    if ('subscriptionIds' in current && 'subscriptionIds' in base) {
+      base.subscriptionIds = current.subscriptionIds
+    }
+    if ('environment' in current && 'environment' in base) {
+      base.environment = current.environment
+    }
+    return base
+  }
+
+  function hasEnteredKindSpecificData(current: Resource, targetKind: ResourceKind): boolean {
+    if (current.kind === targetKind) return false
+    const preservesSubscriptions = targetKind === 'project' || targetKind === 'database' || targetKind === 'service'
+    switch (current.kind) {
+      case 'project':
+        return Boolean(
+          current.nextSteps.trim()
+          || current.pauseReason?.trim()
+          || current.stack.trim()
+          || current.repository.trim()
+          || current.databaseIds.length
+          || current.serviceIds?.length
+          || (current.subscriptionIds.length && !preservesSubscriptions),
+        )
+      case 'domain':
+        return Boolean(current.registrar.trim() || current.annualCost > 0 || current.projectId !== null)
+      case 'database':
+      case 'service':
+        return Boolean(current.subscriptionIds.length && !preservesSubscriptions)
+      case 'subscription':
+        return Boolean(current.provider.trim() || current.amount > 0)
+    }
+  }
+
+  function applyInferred(match: InferredNode, current: Resource): Resource {
+    const base = switchKind(match.resourceKind, { ...current, name: match.normalizedName })
+    switch (base.kind) {
+      case 'database':
+        return { ...base, engine: match.engine ?? base.engine, environment: match.environment ?? base.environment }
+      case 'service':
+        return { ...base, serviceType: match.serviceType ?? base.serviceType, environment: match.environment ?? base.environment }
+      case 'domain':
+        return { ...base, registrar: base.registrar.trim() ? base.registrar : match.provider }
+      case 'project':
+        return { ...base, stack: base.stack.trim() ? base.stack : match.provider }
+      case 'subscription':
+        return { ...base, provider: base.provider.trim() ? base.provider : match.provider }
+    }
+  }
+
+  function handleNameChange(nextName: string) {
+    setConfirmApply(false)
+    setDraft((current) => ({ ...current, name: nextName }))
+  }
+
+  function handleCategoryChange(nextKind: ResourceKind) {
+    setConfirmApply(false)
+    setDraft((current) => switchKind(nextKind, current))
+  }
+
+  function handleApplySuggestion(match: InferredNode) {
+    if (hasEnteredKindSpecificData(draft, match.resourceKind) && !confirmApply) {
+      setConfirmApply(true)
+      return
+    }
+    setConfirmApply(false)
+    setDraft((current) => applyInferred(match, current))
+  }
 
   async function copyArchitecture(project: Project, format: ArchitectureFormat) {
     setCopyResult(null)
@@ -155,7 +230,35 @@ export function ResourceDrawer({ resource, existing, resources, today, now, clos
                 <Field label={t('Pause reason')}><textarea maxLength={contextLimit} value={demoText(draft.id, draft.pauseReason ?? '', t)} onChange={(event) => setDraft({ ...draft, pauseReason: event.target.value })} rows={3} /></Field>
               </div>}
             </>}
-            <Field label={t(draft.kind === 'domain' ? 'Domain name' : 'Name')}><input required maxLength={120} value={draft.name} onChange={(event) => setDraft({ ...draft, name: event.target.value })} placeholder={draft.kind === 'domain' ? 'example.com' : undefined} /></Field>
+            {!existing && (
+              <Field label={t('Resource type')}>
+                <select value={draft.kind} onChange={(event) => handleCategoryChange(event.target.value as ResourceKind)}>
+                  {resourceKinds.map((kind) => (
+                    <option key={kind} value={kind}>{t(kindLabels[kind].name)}</option>
+                  ))}
+                </select>
+              </Field>
+            )}
+            <Field label={t(draft.kind === 'domain' ? 'Domain name' : 'Name')}><input required maxLength={120} value={draft.name} onChange={(event) => handleNameChange(event.target.value)} placeholder={draft.kind === 'domain' ? 'example.com' : 'https://db.neon.tech or localhost:5432'} /></Field>
+            {inferred && (
+              <div className="auto-infer-badge" data-kind={inferred.resourceKind} role="status">
+                <Sparkles size={13} aria-hidden />
+                {confirmApply ? (
+                  <>
+                    <span>{t('Applying {kind} will clear entered fields.', { kind: t(kindLabels[inferred.resourceKind].name) })}</span>
+                    <div className="auto-infer-actions">
+                      <button type="button" className="auto-infer-apply" onClick={() => handleApplySuggestion(inferred)}>{t('Confirm switch')}</button>
+                      <button type="button" className="auto-infer-cancel" onClick={() => setConfirmApply(false)}>{t('Cancel')}</button>
+                    </div>
+                  </>
+                ) : (
+                  <>
+                    <span>{t('Suggested')}: <strong className="mono">{inferred.provider}</strong> ({t(kindLabels[inferred.resourceKind].name)} · {inferred.badge})</span>
+                    <button type="button" className="auto-infer-apply" onClick={() => handleApplySuggestion(inferred)}>{t('Apply')}</button>
+                  </>
+                )}
+              </div>
+            )}
             {draft.kind === 'domain' && <>
               <Field label={t('Registrar')}><input required maxLength={120} value={draft.registrar} onChange={(event) => setDraft({ ...draft, registrar: event.target.value })} /></Field>
               <div className="field-grid">
