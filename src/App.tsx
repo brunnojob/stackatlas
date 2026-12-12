@@ -1,19 +1,23 @@
-import { useEffect, useRef, useState, type ChangeEvent } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useRef, useState, type ChangeEvent } from 'react'
 import { useLiveQuery } from 'dexie-react-hooks'
-import { ArrowDownToLine, ArrowUpRight, ArrowUpToLine, CalendarDays, Check, ChevronDown, ChevronRight, Database, FlaskConical, FolderKanban, HardDrive, Languages, Network, Plus, RotateCcw, SunMoon } from 'lucide-react'
-import { deleteResource, initializeWorkspace, readWorkspace, replaceWorkspace, saveResource } from './storage'
-import { kindLabels, localDate, makeResource, resourceKinds, type Project, type Resource, type ResourceKind } from './model'
+import { ArrowDownToLine, ArrowUpRight, ArrowUpToLine, CalendarDays, Check, ChevronDown, ChevronRight, Database, FlaskConical, FolderKanban, HardDrive, Languages, Network, Plus, RotateCcw, Search, SunMoon } from 'lucide-react'
+import { appendWorkspaceResources, deleteResource, duplicateProject, initializeWorkspace, readWorkspace, replaceWorkspace, saveResource, setWorkspaceCurrency } from './storage'
+import { defaultCurrency, kindLabels, localDate, makeResource, resourceKinds, type Currency, type Project, type Resource, type ResourceKind } from './model'
 import { makeDemo } from './demo'
+import { makePreset, presets } from './presets'
 import { describeBackupError, exportWorkspace, readBackup } from './files'
 import { checkReminders } from './reminders'
 import type { Language, Message } from './i18n'
-import { themes, usePreferences } from './preferences'
+import { PreferencesProvider, themes, usePreferences } from './preferences'
 import { Topology, type GraphMode } from './Topology'
 import { DatabaseMap, Renewals, TopologyStats, WorkspaceOverview } from './Screens'
 import { ExecutionQueue } from './ExecutionQueue'
+import { formatHandoff } from './handoff'
 import { QuickContext } from './ProjectContext'
 import { ResourceDrawer } from './ResourceDrawer'
 import { CloseButton, KindIcon, Modal } from './ui'
+
+const CommandPalette = lazy(() => import('./CommandPalette'))
 
 const views = {
   projects: { label: 'Execution Queue', title: 'Execution Queue', description: 'Local-first developer control plane — pick up any project where you left off, see its next step, and map every domain, database & service it depends on.', icon: FolderKanban },
@@ -24,6 +28,8 @@ const views = {
 type View = keyof typeof views
 const themeLabels = { light: 'Light', matte: 'Matte', black: 'Obsidian Black' } as const
 const emptyResources: Resource[] = []
+type WorkspaceQuery = { workspace: Awaited<ReturnType<typeof readWorkspace>>; error: boolean }
+type WorkspaceReplacement = Parameters<typeof replaceWorkspace>[0]
 
 function getView(): View {
   const hash = window.location.hash.slice(1)
@@ -70,29 +76,36 @@ function AddMenu({ create }: { create: (kind: ResourceKind) => void }) {
 }
 
 export default function App() {
-  const { t, theme, setTheme, language, setLanguage } = usePreferences()
-  const query = useLiveQuery(async () => {
+  const query = useLiveQuery<WorkspaceQuery>(async () => {
     try {
       return { workspace: await readWorkspace(), error: false }
     } catch {
       return { workspace: undefined, error: true }
     }
   })
+  return <PreferencesProvider currency={query?.workspace?.currency ?? defaultCurrency}><WorkspaceApp query={query} /></PreferencesProvider>
+}
+
+function WorkspaceApp({ query }: { query: WorkspaceQuery | undefined }) {
+  const { t, theme, setTheme, language, setLanguage, currency } = usePreferences()
   const [view, setView] = useState(getView)
   const [graphMode, setGraphMode] = useState(getGraphMode)
   const [now, setNow] = useState(Date.now)
-  const [seedError, setSeedError] = useState(false)
+  const [initializationError, setInitializationError] = useState(false)
   const [permission, setPermission] = useState(notificationPermission)
   const [selection, setSelection] = useState<{ resource: Resource; existing: boolean } | null>(null)
   const [quickLog, setQuickLog] = useState<Project | null>(null)
   const [viewFocus, setViewFocus] = useState<{ view: 'topology' | 'projects'; id: string } | null>(null)
-  const [confirmation, setConfirmation] = useState<{ title: Message; detail: Message; label: Message; resources: Resource[]; message: Message; count?: number; destructive?: boolean } | null>(null)
+  const [confirmation, setConfirmation] = useState<{ title: Message; detail: Message; label: Message; replacement: WorkspaceReplacement; message: Message; destructive?: boolean } | null>(null)
   const [toast, setToast] = useState<{ message: Message; error?: boolean; backupError?: unknown } | null>(null)
+  const [commandPaletteOpen, setCommandPaletteOpen] = useState(false)
   const [busy, setBusy] = useState(false)
+  const [showTemplates, setShowTemplates] = useState(false)
   const input = useRef<HTMLInputElement>(null)
 
   const resources = query?.workspace?.resources ?? emptyResources
   const ready = Boolean(query?.workspace && !query.error)
+  const canSearch = ready && !busy && !selection && !quickLog && !showTemplates && !confirmation
   const today = localDate(new Date(now))
   const active = views[view]
 
@@ -103,6 +116,19 @@ export default function App() {
   }, [])
 
   useEffect(() => {
+    if (!canSearch) return
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.isComposing || event.altKey || event.shiftKey) return
+      if (!(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== 'k') return
+      if (event.target instanceof Element && event.target.closest('form, [contenteditable="true"]')) return
+      event.preventDefault()
+      if (!event.repeat) setCommandPaletteOpen((open) => !open)
+    }
+    window.addEventListener('keydown', handleKeyDown)
+    return () => window.removeEventListener('keydown', handleKeyDown)
+  }, [canSearch])
+
+  useEffect(() => {
     const updateContext = () => { setNow(Date.now()); setPermission(notificationPermission()) }
     const timer = window.setInterval(updateContext, 60_000)
     window.addEventListener('focus', updateContext)
@@ -111,9 +137,9 @@ export default function App() {
 
   useEffect(() => {
     if (query && !query.error && !query.workspace) {
-      void initializeWorkspace(() => makeDemo(t)).catch(() => setSeedError(true))
+      void initializeWorkspace().catch(() => setInitializationError(true))
     }
-  }, [query, t])
+  }, [query])
 
   useEffect(() => {
     if (permission !== 'granted') return
@@ -138,10 +164,13 @@ export default function App() {
     }
   }
 
-  async function replace(resourcesToSave: Resource[], message: Message) {
+  async function replace(replacement: WorkspaceReplacement, message: Message, confirmIfNotEmpty?: () => void) {
     setBusy(true)
     try {
-      await replaceWorkspace(resourcesToSave)
+      if (!await replaceWorkspace(replacement, Boolean(confirmIfNotEmpty))) {
+        confirmIfNotEmpty?.()
+        return
+      }
       setSelection(null)
       setViewFocus(null)
       setConfirmation(null)
@@ -155,11 +184,40 @@ export default function App() {
 
   function loadDemo() {
     if (!ready || busy) return
-    const demo = makeDemo(t)
-    if (resources.length) {
-      setConfirmation({ title: 'Load the demo stack?', detail: 'This replaces all saved resources with the example stack. Export JSON first to keep a backup.', label: 'Replace workspace', resources: demo, message: 'Demo stack loaded' })
-    } else {
-      void replace(demo, 'Demo stack loaded')
+    const replacement = { resources: makeDemo(t) }
+    void replace(replacement, 'Demo stack loaded', () => setConfirmation({
+      title: 'Load the demo stack?',
+      detail: 'This replaces all saved resources with the example stack. Export JSON first to keep a backup.',
+      label: 'Replace workspace',
+      replacement,
+      message: 'Demo stack loaded',
+    }))
+  }
+
+  async function changeCurrency(nextCurrency: Currency) {
+    setBusy(true)
+    try {
+      await setWorkspaceCurrency(nextCurrency)
+    } catch {
+      setToast({ message: 'The browser could not update this workspace.', error: true })
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function addTemplate(preset: (typeof presets)[number]) {
+    if (!ready || busy) return
+    setBusy(true)
+    try {
+      await appendWorkspaceResources(makePreset(preset, t))
+      setShowTemplates(false)
+      setToast({ message: 'Template added' })
+      if (view !== 'projects') window.location.hash = 'projects'
+    } catch {
+      setToast({ message: 'The browser could not update this workspace.', error: true })
+      setShowTemplates(false)
+    } finally {
+      setBusy(false)
     }
   }
 
@@ -171,7 +229,7 @@ export default function App() {
     try {
       const imported = await readBackup(file)
       if (resources.length) {
-        setConfirmation({ title: 'Import this backup?', detail: 'This backup will replace your saved workspace ({count} resources).', count: imported.length, label: 'Import JSON', resources: imported, message: 'Workspace imported' })
+        setConfirmation({ title: 'Import this backup?', detail: 'This backup will replace your saved workspace with {count} resources in {currency}.', label: 'Import JSON', replacement: imported, message: 'Workspace imported' })
       } else {
         await replace(imported, 'Workspace imported')
       }
@@ -189,6 +247,20 @@ export default function App() {
     }
   }
 
+  const handleDuplicateProject = useCallback(async (project: Project) => {
+    if (!ready || busy) return
+    setBusy(true)
+    try {
+      const cloned = await duplicateProject(project.id, t(' (Copy)'))
+      setToast({ message: 'Project duplicated' })
+      if (view === 'projects') setViewFocus({ view: 'projects', id: cloned.id })
+    } catch {
+      setToast({ message: 'The browser could not update this workspace.', error: true })
+    } finally {
+      setBusy(false)
+    }
+  }, [busy, ready, t, view])
+
   const create = (kind: ResourceKind) => { if (ready) setSelection({ resource: makeResource(kind, today), existing: false }) }
   const inspect = (resource: Resource) => {
     if (viewFocus?.id !== resource.id) setViewFocus(null)
@@ -204,6 +276,15 @@ export default function App() {
     setViewFocus({ view: 'projects', id: project.id })
     if (view !== 'projects') window.location.hash = 'projects'
   }
+  async function copyHandoff(project: Project) {
+    try {
+      await navigator.clipboard.writeText(formatHandoff(project, resources, today, language, t))
+      setToast({ message: 'Handoff note copied' })
+    } catch {
+      setToast({ message: 'The browser could not copy the handoff note.', error: true })
+    }
+  }
+
   function finishLog(project: Project) {
     setQuickLog(null)
     setNow(Date.now())
@@ -238,6 +319,10 @@ export default function App() {
         <header className="topbar">
           <div className="breadcrumb"><span>{t('Workspace')}</span><ChevronRight size={13} /><strong>{t(active.label)}</strong></div>
           <div className="top-actions">
+            <button className="button command-trigger" type="button" disabled={!canSearch} onClick={() => setCommandPaletteOpen(true)}
+              aria-label={t('Quick search')} aria-haspopup="dialog" aria-keyshortcuts="Control+K Meta+K">
+              <Search size={14} aria-hidden /><span>{t('Search')}</span><kbd className="kbd mono" aria-hidden>⌘/Ctrl+K</kbd>
+            </button>
             <div className="preferences">
               <label className="preference"><SunMoon size={15} aria-hidden />
                 <select value={theme} aria-label={t('Theme')} onChange={(event) => setTheme(event.target.value as typeof theme)}>
@@ -251,11 +336,12 @@ export default function App() {
                 </select>
               </label>
             </div>
+            <button className="button" type="button" disabled={!ready || busy} onClick={() => setShowTemplates(true)}>{t('Workspace templates')}</button>
             <button className="button demo-button" type="button" disabled={!ready || busy} onClick={loadDemo}><FlaskConical size={15} />{t('Load Demo Stack')}</button>
-            <button className="button" type="button" disabled={!ready || busy} onClick={() => { exportWorkspace(resources); setToast({ message: 'Workspace exported' }) }}><ArrowDownToLine size={15} />{t('Export JSON')}</button>
+            <button className="button" type="button" disabled={!ready || busy} onClick={() => { exportWorkspace(resources, currency); setToast({ message: 'Workspace exported' }) }}><ArrowDownToLine size={15} />{t('Export JSON')}</button>
             <button className="button" type="button" disabled={!ready || busy} onClick={() => input.current?.click()}><ArrowUpToLine size={15} />{t('Import JSON')}</button>
             <input ref={input} className="hidden" type="file" accept=".json,application/json" aria-label={t('Choose JSON backup')} onChange={(event) => void importFile(event)} />
-            <button className="button reset-button" type="button" disabled={!ready || busy} onClick={() => setConfirmation({ title: 'Reset the workspace?', detail: 'This clears all resources and reminder history in this browser. Export JSON first to keep a backup.', label: 'Reset workspace', resources: [], message: 'Workspace reset', destructive: true })}><RotateCcw size={14} />{t('Reset')}</button>
+            <button className="button reset-button" type="button" disabled={!ready || busy} onClick={() => setConfirmation({ title: 'Reset the workspace?', detail: 'This clears all resources and reminder history in this browser. Export JSON first to keep a backup.', label: 'Reset workspace', replacement: { resources: [] }, message: 'Workspace reset', destructive: true })}><RotateCcw size={14} />{t('Reset')}</button>
           </div>
         </header>
         <main id="main-content" className="main-content" tabIndex={-1}>
@@ -268,30 +354,43 @@ export default function App() {
               ? <button type="button" className="button primary" onClick={() => create(view === 'projects' ? 'project' : 'database')}><Plus size={17} />{t(view === 'projects' ? 'Add project' : 'Add database')}</button>
               : <AddMenu create={create} />)}
           </header>
-          {!ready && !query?.error && !seedError && <div className="panel notice" role="status">{t('Opening browser storage…')}</div>}
-          {!ready && (query?.error || seedError) && <div className="panel notice" role="alert">{t('IndexedDB could not open. Check your browser’s site storage settings and reload.')}</div>}
+          {!ready && !query?.error && !initializationError && <div className="panel notice" role="status">{t('Opening browser storage…')}</div>}
+          {!ready && (query?.error || initializationError) && <div className="panel notice" role="alert">{t('IndexedDB could not open. Check your browser’s site storage settings and reload.')}</div>}
           {ready && view === 'topology' && <>
             <Topology {...screenProps} mode={canvasFocus ? 'graph' : graphMode} setMode={changeMode} create={create}
+              duplicateProject={handleDuplicateProject} duplicateDisabled={busy}
               focus={canvasFocus} selectedId={selection?.existing ? selection.resource.id : canvasFocus?.id} />
             <TopologyStats resources={resources} today={today} />
             <WorkspaceOverview {...screenProps} />
           </>}
-          {ready && view === 'renewals' && <Renewals {...screenProps} create={create} notifications={permission} enableNotifications={() => void enableNotifications()} />}
+          {ready && view === 'renewals' && <Renewals {...screenProps} create={create} notifications={permission} enableNotifications={() => void enableNotifications()}
+            changeCurrency={(nextCurrency) => void changeCurrency(nextCurrency)} currencyDisabled={busy} />}
           {ready && view === 'projects' && <ExecutionQueue resources={resources} today={today} now={now} create={() => create('project')}
-            focusCanvas={focusCanvas} logContext={setQuickLog} focus={viewFocus?.view === 'projects' ? viewFocus : null} />}
+            focusCanvas={focusCanvas} logContext={setQuickLog} copyHandoff={copyHandoff}
+            duplicateProject={handleDuplicateProject} duplicateDisabled={busy} focus={viewFocus?.view === 'projects' ? viewFocus : null} />}
           {ready && view === 'databases' && <DatabaseMap {...screenProps} create={create} />}
         </main>
       </div>
       {selection && <ResourceDrawer key={selection.resource.kind === 'project' ? `${selection.resource.id}:${selection.resource.updatedAt ?? ''}` : selection.resource.id}
         {...selection} resources={resources} today={today} now={now} focusQueue={focusQueue} logContext={setQuickLog} focusCanvas={focusCanvas}
         close={() => setSelection(null)}
-        save={async (resource) => { await saveResource(resource, selection.existing ? selection.resource : null); setSelection(null); setToast({ message: 'Resource saved' }) }}
+        save={async (resource, editCurrency) => { await saveResource(resource, selection.existing ? selection.resource : null, editCurrency); setSelection(null); setToast({ message: 'Resource saved' }) }}
         remove={async (id) => { await deleteResource(id); setSelection(null); setToast({ message: 'Resource deleted' }) }} />}
       {quickLog && <QuickContext project={quickLog} resources={resources} close={() => setQuickLog(null)} saved={finishLog} />}
+      {showTemplates && <Modal close={() => { if (!busy) setShowTemplates(false) }} labelledBy="template-heading">
+        <header><h2 id="template-heading">{t('Workspace templates')}</h2><CloseButton onClick={() => { if (!busy) setShowTemplates(false) }} /></header>
+        <p>{t('Add an example project and its dependencies without replacing your workspace. Costs are illustrative.')}</p>
+        <div className="confirm-actions template-actions">{presets.map((preset) =>
+          <button key={preset.slug} className="button" type="button" disabled={busy} onClick={() => void addTemplate(preset)}>{t(preset.label)}</button>
+        )}</div>
+      </Modal>}
+      {canSearch && commandPaletteOpen && <Suspense fallback={null}>
+        <CommandPalette resources={resources} onClose={() => setCommandPaletteOpen(false)} onSelectQueue={focusQueue} onSelectTopology={focusCanvas} />
+      </Suspense>}
       {confirmation && <Modal close={() => { if (!busy) setConfirmation(null) }} labelledBy="confirm-heading">
         <header><h2 id="confirm-heading">{t(confirmation.title)}</h2><CloseButton onClick={() => { if (!busy) setConfirmation(null) }} /></header>
-        <p>{t(confirmation.detail, { count: confirmation.count ?? 0 })}</p>
-        <div className="confirm-actions"><button type="button" className="button" autoFocus disabled={busy} onClick={() => setConfirmation(null)}>{t('Cancel')}</button><button type="button" className={confirmation.destructive ? 'button danger' : 'button primary'} disabled={busy} onClick={() => void replace(confirmation.resources, confirmation.message)}>{t(confirmation.label)}</button></div>
+        <p>{t(confirmation.detail, { count: confirmation.replacement.resources.length, currency: confirmation.replacement.currency ?? currency })}</p>
+        <div className="confirm-actions"><button type="button" className="button" autoFocus disabled={busy} onClick={() => setConfirmation(null)}>{t('Cancel')}</button><button type="button" className={confirmation.destructive ? 'button danger' : 'button primary'} disabled={busy} onClick={() => void replace(confirmation.replacement, confirmation.message)}>{t(confirmation.label)}</button></div>
       </Modal>}
       {toast && <div className="toast" role={toast.error ? 'alert' : 'status'}>{!toast.error && <Check size={17} />}<span>{t(toast.message, { detail: describeBackupError(toast.backupError, t) })}</span><CloseButton onClick={() => setToast(null)} /></div>}
     </div>

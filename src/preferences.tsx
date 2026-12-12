@@ -1,5 +1,6 @@
 import { createContext, useContext, useLayoutEffect, useMemo, useState, type ReactNode } from 'react'
 import { makeTranslator, type Language, type Translator } from './i18n'
+import type { Currency } from './model'
 
 export const themes = ['light', 'matte', 'black'] as const
 type Theme = typeof themes[number]
@@ -11,6 +12,7 @@ const Preferences = createContext<{
   language: Language
   setLanguage: (language: Language) => void
   t: Translator
+  currency: Currency
   money: (amount: number) => string
   date: (value: string) => string
 } | null>(null)
@@ -23,7 +25,7 @@ function savePreference(key: string, value: string) {
   try { localStorage.setItem(`stackatlas:${key}`, value) } catch { /* The session still retains the preference. */ }
 }
 
-export function PreferencesProvider({ children }: { children: ReactNode }) {
+export function PreferencesProvider({ currency, children }: { currency: Currency; children: ReactNode }) {
   const [theme, setTheme] = useState<Theme>(() => themes.find((value) => value === readPreference('theme')) ?? 'matte')
   const [language, setLanguage] = useState<Language>(() => readPreference('language') === 'pt-BR' ? 'pt-BR' : 'en')
 
@@ -38,17 +40,16 @@ export function PreferencesProvider({ children }: { children: ReactNode }) {
     savePreference('language', language)
   }, [language])
 
+  const locale = language === 'pt-BR' ? 'pt-BR' : 'en-US'
+  const money = useMemo(() => new Intl.NumberFormat(locale, { style: 'currency', currency }).format, [locale, currency])
   const localized = useMemo(() => {
-    const locale = language === 'pt-BR' ? 'pt-BR' : 'en-US'
-    const moneyFormat = new Intl.NumberFormat(locale, { style: 'currency', currency: 'USD' })
     const dateFormat = new Intl.DateTimeFormat(locale, { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' })
     return {
       t: makeTranslator(language),
-      money: (amount: number) => moneyFormat.format(amount),
       date: (value: string) => dateFormat.format(new Date(value)),
     }
-  }, [language])
-  const value = useMemo(() => ({ theme, setTheme, language, setLanguage, ...localized }), [theme, language, localized])
+  }, [language, locale])
+  const value = useMemo(() => ({ theme, setTheme, language, setLanguage, currency, money, ...localized }), [theme, language, currency, money, localized])
 
   return <Preferences.Provider value={value}>{children}</Preferences.Provider>
 }

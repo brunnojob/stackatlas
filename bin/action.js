@@ -80,6 +80,7 @@ function validate(data) {
     format: matches(/^[a-z0-9-]{1,64}$/),
     version: oneOf(1),
     exportedAt: timestamp,
+    currency: optional(oneOf('USD', 'BRL', 'EUR', 'GBP')),
     resources: Array.isArray,
   }, 'workspace')
 
@@ -110,12 +111,12 @@ function validate(data) {
   return indexed
 }
 
-function summarize(indexed, warnDays) {
+function summarize(indexed, warnDays, currency = 'USD') {
   const counts = { domain: 0, project: 0, database: 0, service: 0, subscription: 0 }
   const linkedSubscriptions = new Set()
   const warnings = []
   const today = Date.parse(new Date().toISOString().slice(0, 10))
-  const dollars = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' })
+  const formatCost = new Intl.NumberFormat('en-US', { style: 'currency', currency }).format
 
   for (const resource of indexed.values()) {
     counts[resource.kind] += 1
@@ -132,14 +133,14 @@ function summarize(indexed, warnDays) {
         warnings.push(`${resource.name} ${when} (${resource.expiresOn}).`)
       }
       if (resource.annualCost > 0 && resource.projectId === null) {
-        warnings.push(`${resource.name} costs ${dollars.format(resource.annualCost)} annually and has no linked project.`)
+        warnings.push(`${resource.name} costs ${formatCost(resource.annualCost)} annually and has no linked project.`)
       }
     }
   }
 
   for (const resource of indexed.values()) {
     if (resource.kind === 'subscription' && resource.amount > 0 && !linkedSubscriptions.has(resource.id)) {
-      warnings.push(`${resource.name} costs ${dollars.format(resource.amount)} per ${resource.cycle === 'Monthly' ? 'month' : 'year'} and has no linked project.`)
+      warnings.push(`${resource.name} costs ${formatCost(resource.amount)} per ${resource.cycle === 'Monthly' ? 'month' : 'year'} and has no linked project.`)
     }
   }
 
@@ -167,7 +168,7 @@ async function main() {
   const content = await readFile(file, 'utf8')
   let data
   try { data = JSON.parse(content) } catch { throw new Error('The workspace must contain valid JSON.') }
-  const { counts, warnings } = summarize(validate(data), warnDays)
+  const { counts, warnings } = summarize(validate(data), warnDays, data.currency)
   for (const warning of warnings) {
     if (process.env.GITHUB_ACTIONS) console.log(`::warning title=StackAtlas::${escapeCommand(warning)}`)
     else console.warn(warning)

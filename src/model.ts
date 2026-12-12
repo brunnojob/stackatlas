@@ -2,7 +2,8 @@ import { z } from 'zod'
 
 const dayMs = 86_400_000
 const idSchema = z.string().trim().regex(/^[a-zA-Z0-9_-]{1,100}$/)
-const nameSchema = z.string().trim().min(1).max(120)
+export const resourceNameLimit = 120
+const nameSchema = z.string().trim().min(1).max(resourceNameLimit)
 const shortText = z.string().trim().max(160)
 export const contextLimit = 3000
 const notesSchema = z.string().trim().max(contextLimit)
@@ -15,6 +16,10 @@ export const engines = ['PostgreSQL', 'Supabase', 'SQLite', 'MongoDB', 'MySQL', 
 export const environments = ['Prod', 'Staging', 'Local'] as const
 export const cycles = ['Monthly', 'Annual'] as const
 export const serviceTypes = ['Cache', 'Worker', 'API'] as const
+export const currencies = ['USD', 'BRL', 'EUR', 'GBP'] as const
+export const currencySchema = z.enum(currencies)
+export type Currency = z.infer<typeof currencySchema>
+export const defaultCurrency: Currency = 'USD'
 
 const commonFields = { id: idSchema, name: nameSchema, notes: notesSchema }
 const linkIds = z.array(idSchema)
@@ -111,6 +116,7 @@ export const exportSchema = z.strictObject({
   format: z.string().regex(/^[a-z0-9-]{1,64}$/),
   version: z.literal(1),
   exportedAt: z.iso.datetime(),
+  currency: currencySchema.default(defaultCurrency),
   resources: z.array(resourceSchema),
 }).superRefine(({ resources }, context) => {
   const byId = new Map(resources.map((resource) => [resource.id, resource]))

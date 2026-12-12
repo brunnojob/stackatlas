@@ -1,5 +1,5 @@
 import { ArrowRight, Bell, CalendarDays, CircleDollarSign, Clock3, Database, Layers3, Plus } from 'lucide-react'
-import { byRecentActivity, daysUntil, getStatus, isRenewal, kindLabels, renewalDate, type Renewal, type Resource, type ResourceKind } from './model'
+import { byRecentActivity, currencies, daysUntil, getStatus, isRenewal, kindLabels, renewalDate, type Currency, type Renewal, type Resource, type ResourceKind } from './model'
 import { exportReminder } from './files'
 import { demoText } from './demo'
 import { displayChoice, renewalTiming } from './i18n'
@@ -74,12 +74,14 @@ export function WorkspaceOverview({ resources, today, inspect }: ScreenProps) {
   )
 }
 
-export function Renewals({ resources, today, inspect, create, notifications, enableNotifications }: ScreenProps & {
+export function Renewals({ resources, today, inspect, create, notifications, enableNotifications, changeCurrency, currencyDisabled }: ScreenProps & {
   create: (kind: ResourceKind) => void
   notifications: NotificationPermission | 'unsupported'
   enableNotifications: () => void
+  changeCurrency: (currency: Currency) => void
+  currencyDisabled: boolean
 }) {
-  const { t, money } = usePreferences()
+  const { t, currency, money } = usePreferences()
   const entries = upcoming(resources)
   const annual = entries.reduce((sum, resource) => sum + (resource.kind === 'domain' ? resource.annualCost : resource.amount * (resource.cycle === 'Monthly' ? 12 : 1)), 0)
   const due = entries.filter((resource) => daysUntil(renewalDate(resource), today) <= 14)
@@ -92,6 +94,15 @@ export function Renewals({ resources, today, inspect, create, notifications, ena
 
   return (
     <>
+      <div className="panel currency-row">
+        <label className="field">
+          <span>{t('Workspace currency')}</span>
+          <select value={currency} disabled={currencyDisabled} aria-describedby="workspace-currency-help" onChange={(event) => changeCurrency(event.target.value as Currency)}>
+            {currencies.map((code) => <option key={code} value={code}>{code}</option>)}
+          </select>
+        </label>
+        <p id="workspace-currency-help">{t('All recurring costs use this currency. Changing it keeps the saved amounts.')}</p>
+      </div>
       <div className="renewal-stats">
         <div className="panel compact-stat"><span className="stat-symbol"><CircleDollarSign size={20} /></span><div><span>{t('Monthly equivalent')}</span><strong className="mono">{money(annual / 12)}</strong></div></div>
         <div className="panel compact-stat"><span className="stat-symbol"><CalendarDays size={19} /></span><div><span>{t('Annual total')}</span><strong className="mono">{money(annual)}</strong></div></div>

@@ -1,7 +1,7 @@
 import { memo, useEffect, useMemo, useRef } from 'react'
 import { Background, BackgroundVariant, Handle, MarkerType, Position, ReactFlow, ReactFlowProvider, useReactFlow, useStore, type Edge, type Node, type NodeProps } from '@xyflow/react'
-import { ArrowUpRight, Crosshair, GitFork, List, Maximize, Minus, Network, Plus } from 'lucide-react'
-import { getStatus, kindLabels, resourceKinds, type Resource, type ResourceKind, type Status } from './model'
+import { ArrowUpRight, Copy, Crosshair, GitFork, List, Maximize, Minus, Network, Plus } from 'lucide-react'
+import { getStatus, kindLabels, resourceKinds, type Project, type Resource, type ResourceKind, type Status } from './model'
 import { Badge, EmptyState, KindIcon, kindIcons } from './ui'
 import { displayChoice, type Translator } from './i18n'
 import { usePreferences } from './preferences'
@@ -9,7 +9,14 @@ import { demoText } from './demo'
 
 export type GraphMode = 'graph' | 'list'
 
-type ResourceNode = Node<{ resource: Resource; status: Status; incoming: boolean; outgoing: boolean }, 'resource'>
+type DuplicateAction = { run: (project: Project) => void; disabled: boolean }
+type ResourceNode = Node<{
+  resource: Resource
+  status: Status
+  incoming: boolean
+  outgoing: boolean
+  duplicate?: DuplicateAction
+}, 'resource'>
 function resourceSubtitle(resource: Resource, t: Translator, money: (amount: number) => string) {
   switch (resource.kind) {
     case 'domain': return resource.registrar
@@ -22,7 +29,7 @@ function resourceSubtitle(resource: Resource, t: Translator, money: (amount: num
 
 const GraphNode = memo(function GraphNode({ data }: NodeProps<ResourceNode>) {
   const { t, money } = usePreferences()
-  const { resource, status, incoming, outgoing } = data
+  const { resource, status, incoming, outgoing, duplicate } = data
   const subtitle = resourceSubtitle(resource, t, money)
   const nextStep = resource.kind === 'project' && demoText(resource.id, resource.nextSteps, t)
   return (
@@ -34,6 +41,24 @@ const GraphNode = memo(function GraphNode({ data }: NodeProps<ResourceNode>) {
           <div className="node-name mono" title={resource.name}>{resource.name}</div>
           <div className="node-subtitle" title={subtitle}>{subtitle}</div>
         </div>
+        {resource.kind === 'project' && duplicate && (
+          <button
+            type="button"
+            className="icon-button nodrag nopan"
+            title={t('Duplicate')}
+            aria-label={t('Duplicate {name}', { name: resource.name })}
+            disabled={duplicate.disabled}
+            onKeyDown={(event) => {
+              if (event.key === 'Enter' || event.key === ' ') event.stopPropagation()
+            }}
+            onClick={(event) => {
+              event.stopPropagation()
+              duplicate.run(resource)
+            }}
+          >
+            <Copy size={13} aria-hidden />
+          </button>
+        )}
       </div>
       <Badge status={status} />
       {nextStep && <div className="node-next-step" title={nextStep}>{nextStep}</div>}
@@ -118,19 +143,28 @@ function GraphControls({ focus }: { focus: { id: string } | null }) {
   )
 }
 
-export function Topology({ resources, today, mode, setMode, inspect, create, focus, selectedId }: {
+export function Topology({ resources, today, mode, setMode, inspect, create, duplicateProject, duplicateDisabled, focus, selectedId }: {
   resources: Resource[]
   today: string
   mode: GraphMode
   setMode: (mode: GraphMode) => void
   inspect: (resource: Resource) => void
   create: (kind: ResourceKind) => void
+  duplicateProject: (project: Project) => void
+  duplicateDisabled: boolean
   focus: { id: string } | null
   selectedId?: string
 }) {
   const { t, theme } = usePreferences()
   const { nodes, edges } = useMemo(() => buildTopology(resources, today, t), [resources, today, t])
-  const selectedNodes = useMemo(() => nodes.map((node) => ({ ...node, selected: node.id === selectedId })), [nodes, selectedId])
+  const selectedNodes = useMemo(() => {
+    const duplicate = { run: duplicateProject, disabled: duplicateDisabled }
+    return nodes.map((node) => ({
+      ...node,
+      selected: node.id === selectedId,
+      data: node.data.resource.kind === 'project' ? { ...node.data, duplicate } : node.data,
+    }))
+  }, [nodes, selectedId, duplicateProject, duplicateDisabled])
   return (
     <section className="panel topology-panel" aria-labelledby="dependency-heading">
       <header className="panel-header topology-header">

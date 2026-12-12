@@ -1,5 +1,5 @@
 import { useEffect, useRef } from 'react'
-import { ArrowUpRight, Crosshair, FolderKanban, GitBranch, Plus, Zap } from 'lucide-react'
+import { ArrowUpRight, ClipboardCopy, Copy, Crosshair, FolderKanban, GitBranch, Plus, Zap } from 'lucide-react'
 import { demoText } from './demo'
 import { byRecentActivity, getStatus, projectLinks, type Project, type Resource } from './model'
 import { usePreferences } from './preferences'
@@ -15,29 +15,33 @@ const lanes = [
 type QueueActions = {
   focusCanvas: (resource: Resource) => void
   logContext: (project: Project) => void
+  copyHandoff: (project: Project) => void
+  duplicateProject: (project: Project) => void
+  duplicateDisabled: boolean
 }
 
-function ProjectCard({ project, resources, now, today, focused, focusCanvas, logContext }: QueueActions & {
+function ProjectCard({ project, resources, now, today, focus, actions }: {
   project: Project
   resources: Resource[]
   today: string
   now: number
-  focused: boolean
+  focus: { id: string } | null
+  actions: QueueActions
 }) {
   const { t } = usePreferences()
   const card = useRef<HTMLElement>(null)
   const links = projectLinks(project, resources)
   const latest = project.activity?.at(-1)
   useEffect(() => {
-    if (!focused) return
+    if (!focus) return
     card.current?.focus({ preventScroll: true })
     card.current?.scrollIntoView({
       behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth',
       block: 'nearest',
     })
-  }, [focused])
+  }, [focus])
 
-  return <article ref={card} tabIndex={-1} data-focused={focused} className="inventory-card project-card" aria-label={project.name}>
+  return <article ref={card} tabIndex={-1} data-focused={Boolean(focus)} className="inventory-card project-card" aria-label={project.name}>
     <div className="project-status"><Badge status={getStatus(project, today)} /><LastTouched project={project} now={now} /></div>
     <div className="inventory-card-title"><KindIcon kind="project" /><div className="min-w-0"><h3 className="mono">{project.name}</h3>{project.stack && <p>{project.stack}</p>}</div></div>
     {project.repository && <a className="text-link" href={project.repository} target="_blank" rel="noreferrer"><GitBranch size={14} />{t('Repository')} <ArrowUpRight size={12} /></a>}
@@ -51,19 +55,21 @@ function ProjectCard({ project, resources, now, today, focused, focusCanvas, log
         const kind = resource.kind === 'service' ? resource.serviceType : resource.kind === 'database' && resource.engine === 'Redis' ? 'Cache' : ({
           domain: 'Domain', project: 'Project', database: 'Database', subscription: 'Subscription',
         } as const)[resource.kind]
-        return <button className="node-tag mono" type="button" key={resource.id} title={t(kind)} onClick={() => focusCanvas(resource)}>
+        return <button className="node-tag mono" type="button" key={resource.id} title={t(kind)} onClick={() => actions.focusCanvas(resource)}>
           <Icon size={13} aria-hidden /><span>{resource.name}</span>
         </button>
       })}</div> : <p>{t('No linked resources')}</p>}
     </div>
     <div className="project-actions">
-      <button className="button primary" type="button" onClick={() => logContext(project)}><Zap size={15} />{t('Quick log context')}</button>
-      <button className="button" type="button" onClick={() => focusCanvas(project)}><Crosshair size={15} />{t('Focus on canvas')}</button>
+      <button className="button primary" type="button" onClick={() => actions.logContext(project)}><Zap size={15} />{t('Quick log context')}</button>
+      <button className="button" type="button" onClick={() => actions.focusCanvas(project)}><Crosshair size={15} />{t('Focus on canvas')}</button>
+      <button className="button" type="button" onClick={() => actions.copyHandoff(project)}><ClipboardCopy size={15} />{t('Copy handoff note')}</button>
+      <button className="button" type="button" disabled={actions.duplicateDisabled} onClick={() => actions.duplicateProject(project)}><Copy size={15} />{t('Duplicate')}</button>
     </div>
   </article>
 }
 
-export function ExecutionQueue({ resources, today, now, focus, create, focusCanvas, logContext }: QueueActions & {
+export function ExecutionQueue({ resources, today, now, focus, create, ...actions }: QueueActions & {
   resources: Resource[]
   today: string
   now: number
@@ -83,7 +89,7 @@ export function ExecutionQueue({ resources, today, now, focus, create, focusCanv
         <header className="panel-header"><h2>{t(title)}</h2><span className="panel-count mono">{items.length}</span></header>
         <div className="kanban-cards">
           {items.length ? items.map((project) => <ProjectCard key={project.id} project={project} resources={resources} today={today} now={now}
-            focused={focus?.id === project.id} focusCanvas={focusCanvas} logContext={logContext} />) : <p className="empty-inline">{t('No projects')}</p>}
+            focus={focus?.id === project.id ? focus : null} actions={actions} />) : <p className="empty-inline">{t('No projects')}</p>}
         </div>
       </section>
     })}

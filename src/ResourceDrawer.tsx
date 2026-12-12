@@ -1,13 +1,14 @@
-import { cloneElement, useId, useState, type FormEvent, type ReactElement } from 'react'
-import { ArrowUpRight, CalendarDays, FolderKanban, Save, Sparkles, Trash2, Zap } from 'lucide-react'
+import { cloneElement, useEffect, useId, useState, type FormEvent, type ReactElement } from 'react'
+import { ArrowUpRight, CalendarDays, ClipboardCopy, FolderKanban, Save, Sparkles, Trash2, Zap } from 'lucide-react'
 import { exportReminder } from './files'
 import { displayChoice, displayError } from './i18n'
 import { inferNodeFromUrl, type InferredNode } from './inferNodeFromUrl'
 import { usePreferences } from './preferences'
-import { contextLimit, cycles, databaseStatuses, engines, environments, getStatus, isRenewal, kindLabels, makeResource, projectLinks, projectStatuses, resourceKinds, resourceSchema, serviceTypes, type Project, type Resource, type ResourceKind } from './model'
+import { contextLimit, cycles, databaseStatuses, engines, environments, getStatus, isRenewal, kindLabels, makeResource, projectLinks, projectStatuses, resourceKinds, resourceSchema, serviceTypes, type Currency, type Project, type Resource, type ResourceKind } from './model'
 import { Badge, CloseButton, KindIcon, Modal, kindIcons } from './ui'
 import { demoText } from './demo'
 import { LastTouched } from './ProjectContext'
+import { formatArchitecture, type ArchitectureFormat } from './architecture'
 
 function Field({ label, children }: { label: string; children: ReactElement<{ 'aria-labelledby'?: string }> }) {
   const labelId = useId()
@@ -47,18 +48,26 @@ export function ResourceDrawer({ resource, existing, resources, today, now, clos
   today: string
   now: number
   close: () => void
-  save: (resource: Resource) => Promise<void>
+  save: (resource: Resource, editCurrency: Currency) => Promise<void>
   remove: (id: string) => Promise<void>
   focusQueue: (project: Project) => void
   logContext: (project: Project) => void
   focusCanvas: (resource: Resource) => void
 }) {
-  const { t, language } = usePreferences()
+  const { t, language, currency } = usePreferences()
+  const [editCurrency] = useState(currency)
   const [draft, setDraft] = useState(resource)
-  const [isCategoryManuallySet, setIsCategoryManuallySet] = useState(existing)
+  const [confirmApply, setConfirmApply] = useState(false)
   const [error, setError] = useState('')
   const [working, setWorking] = useState(false)
   const [confirmDelete, setConfirmDelete] = useState(false)
+  const [copyResult, setCopyResult] = useState<'copied' | 'failed' | null>(null)
+
+  useEffect(() => {
+    if (!copyResult) return
+    const timeout = window.setTimeout(() => setCopyResult(null), 5200)
+    return () => window.clearTimeout(timeout)
+  }, [copyResult])
 
   const projects = resources.filter((item) => item.kind === 'project')
   const databases = resources.filter((item) => item.kind === 'database')
@@ -73,36 +82,83 @@ export function ResourceDrawer({ resource, existing, resources, today, now, clos
   function switchKind(nextKind: ResourceKind, current: Resource): Resource {
     if (current.kind === nextKind) return current
     const fresh = makeResource(nextKind, today)
-    return { ...fresh, id: current.id, name: current.name, notes: current.notes }
+    const base = { ...fresh, id: current.id, name: current.name, notes: current.notes }
+    if ('subscriptionIds' in current && 'subscriptionIds' in base) {
+      base.subscriptionIds = current.subscriptionIds
+    }
+    if ('environment' in current && 'environment' in base) {
+      base.environment = current.environment
+    }
+    return base
+  }
+
+  function hasEnteredKindSpecificData(current: Resource, targetKind: ResourceKind): boolean {
+    if (current.kind === targetKind) return false
+    const preservesSubscriptions = targetKind === 'project' || targetKind === 'database' || targetKind === 'service'
+    switch (current.kind) {
+      case 'project':
+        return Boolean(
+          current.nextSteps.trim()
+          || current.pauseReason?.trim()
+          || current.stack.trim()
+          || current.repository.trim()
+          || current.databaseIds.length
+          || current.serviceIds?.length
+          || (current.subscriptionIds.length && !preservesSubscriptions),
+        )
+      case 'domain':
+        return Boolean(current.registrar.trim() || current.annualCost > 0 || current.projectId !== null)
+      case 'database':
+      case 'service':
+        return Boolean(current.subscriptionIds.length && !preservesSubscriptions)
+      case 'subscription':
+        return Boolean(current.provider.trim() || current.amount > 0)
+    }
   }
 
   function applyInferred(match: InferredNode, current: Resource): Resource {
-    const base = switchKind(match.resourceKind, current)
+    const base = switchKind(match.resourceKind, { ...current, name: match.normalizedName })
     switch (base.kind) {
       case 'database':
         return { ...base, engine: match.engine ?? base.engine, environment: match.environment ?? base.environment }
       case 'service':
         return { ...base, serviceType: match.serviceType ?? base.serviceType, environment: match.environment ?? base.environment }
       case 'domain':
-        return { ...base, registrar: match.provider }
+        return { ...base, registrar: base.registrar.trim() ? base.registrar : match.provider }
       case 'project':
-        return { ...base, stack: match.provider }
+        return { ...base, stack: base.stack.trim() ? base.stack : match.provider }
       case 'subscription':
-        return { ...base, provider: match.provider }
+        return { ...base, provider: base.provider.trim() ? base.provider : match.provider }
     }
   }
 
   function handleNameChange(nextName: string) {
-    const nextMatch = !existing && !isCategoryManuallySet ? inferNodeFromUrl(nextName) : null
-    setDraft((current) => {
-      const updated = { ...current, name: nextName }
-      return nextMatch ? applyInferred(nextMatch, updated) : updated
-    })
+    setConfirmApply(false)
+    setDraft((current) => ({ ...current, name: nextName }))
   }
 
   function handleCategoryChange(nextKind: ResourceKind) {
-    setIsCategoryManuallySet(true)
+    setConfirmApply(false)
     setDraft((current) => switchKind(nextKind, current))
+  }
+
+  function handleApplySuggestion(match: InferredNode) {
+    if (hasEnteredKindSpecificData(draft, match.resourceKind) && !confirmApply) {
+      setConfirmApply(true)
+      return
+    }
+    setConfirmApply(false)
+    setDraft((current) => applyInferred(match, current))
+  }
+
+  async function copyArchitecture(project: Project, format: ArchitectureFormat) {
+    setCopyResult(null)
+    try {
+      await navigator.clipboard.writeText(formatArchitecture(project, resources, format, t))
+      setCopyResult('copied')
+    } catch {
+      setCopyResult('failed')
+    }
   }
 
   async function perform(action: () => Promise<void>) {
@@ -125,20 +181,20 @@ export function ResourceDrawer({ resource, existing, resources, today, now, clos
       const issue = result.error.issues[0]
       const labels = {
         name: draft.kind === 'domain' ? 'Domain name' : 'Name',
-        registrar: 'Registrar', expiresOn: 'Expiration date', annualCost: 'Annual cost (USD)',
+        registrar: 'Registrar', expiresOn: 'Expiration date', annualCost: 'Annual cost ({currency})',
         projectId: 'Linked project', status: 'Status', stack: 'Stack', repository: 'Repository URL',
         nextSteps: 'Next step', pauseReason: 'Pause reason', databaseIds: 'Linked databases', serviceIds: 'Linked services', subscriptionIds: 'Linked subscriptions',
         engine: 'Engine', environment: 'Environment', provider: 'Provider', cycle: 'Billing cycle',
-        amount: 'Amount (USD)', billsOn: 'Next billing date', notes: 'Notes', serviceType: 'Service type',
+        amount: 'Amount ({currency})', billsOn: 'Next billing date', notes: 'Notes', serviceType: 'Service type',
       } as const
       const field = labels[String(issue.path[0]) as keyof typeof labels] ?? 'Resource'
       setError(t('Invalid value at {field}. {detail}', {
-        field: t(field),
+        field: t(field, { currency: editCurrency }),
         detail: displayError(issue.message, 'Check the value and try again.', t),
       }))
       return
     }
-    void perform(() => save(result.data))
+    void perform(() => save(result.data, editCurrency))
   }
 
   return (
@@ -185,21 +241,20 @@ export function ResourceDrawer({ resource, existing, resources, today, now, clos
             )}
             <Field label={t(draft.kind === 'domain' ? 'Domain name' : 'Name')}><input required maxLength={120} value={draft.name} onChange={(event) => handleNameChange(event.target.value)} placeholder={draft.kind === 'domain' ? 'example.com' : 'https://db.neon.tech or localhost:5432'} /></Field>
             {inferred && (
-              <div className={isCategoryManuallySet ? 'auto-infer-badge is-overridden' : 'auto-infer-badge'} data-kind={inferred.resourceKind} role="status">
+              <div className="auto-infer-badge" data-kind={inferred.resourceKind} role="status">
                 <Sparkles size={13} aria-hidden />
-                {isCategoryManuallySet ? (
+                {confirmApply ? (
                   <>
-                    <span>{t('Suggested')}: <strong className="mono">{inferred.provider}</strong> ({inferred.badge})</span>
-                    <button type="button" className="auto-infer-apply" onClick={() => {
-                      setIsCategoryManuallySet(false)
-                      setDraft((current) => applyInferred(inferred, current))
-                    }}>{t('Apply')}</button>
+                    <span>{t('Applying {kind} will clear entered fields.', { kind: t(kindLabels[inferred.resourceKind].name) })}</span>
+                    <div className="auto-infer-actions">
+                      <button type="button" className="auto-infer-apply" onClick={() => handleApplySuggestion(inferred)}>{t('Confirm switch')}</button>
+                      <button type="button" className="auto-infer-cancel" onClick={() => setConfirmApply(false)}>{t('Cancel')}</button>
+                    </div>
                   </>
                 ) : (
                   <>
-                    <span>{t('Auto-detected')}:</span>
-                    <strong className="mono">{inferred.provider}</strong>
-                    <span className="auto-infer-category">{inferred.badge}</span>
+                    <span>{t('Suggested')}: <strong className="mono">{inferred.provider}</strong> ({t(kindLabels[inferred.resourceKind].name)} · {inferred.badge})</span>
+                    <button type="button" className="auto-infer-apply" onClick={() => handleApplySuggestion(inferred)}>{t('Apply')}</button>
                   </>
                 )}
               </div>
@@ -208,7 +263,7 @@ export function ResourceDrawer({ resource, existing, resources, today, now, clos
               <Field label={t('Registrar')}><input required maxLength={120} value={draft.registrar} onChange={(event) => setDraft({ ...draft, registrar: event.target.value })} /></Field>
               <div className="field-grid">
                 <Field label={t('Expiration date')}><input required type="date" value={draft.expiresOn} onChange={(event) => setDraft({ ...draft, expiresOn: event.target.value })} /></Field>
-                <Field label={t('Annual cost (USD)')}><input required type="number" min="0" max="999999999" step="0.01" value={Number.isNaN(draft.annualCost) ? '' : draft.annualCost} onChange={(event) => setDraft({ ...draft, annualCost: event.target.valueAsNumber })} /></Field>
+                <Field label={t('Annual cost ({currency})', { currency: editCurrency })}><input required type="number" min="0" max="999999999" step="0.01" value={Number.isNaN(draft.annualCost) ? '' : draft.annualCost} onChange={(event) => setDraft({ ...draft, annualCost: event.target.valueAsNumber })} /></Field>
               </div>
               <label className="checkbox-row"><input type="checkbox" checked={draft.autoRenew} onChange={(event) => setDraft({ ...draft, autoRenew: event.target.checked })} />{t('Auto-renew')}</label>
               <Field label={t('Linked project')}>
@@ -228,7 +283,7 @@ export function ResourceDrawer({ resource, existing, resources, today, now, clos
             </>}
             {draft.kind === 'service' && <>
               <div className="field-grid">
-                <Field label={t('Service type')}><Choices options={serviceTypes} value={draft.serviceType} onChange={(value) => { setIsCategoryManuallySet(true); setDraft({ ...draft, serviceType: value as typeof draft.serviceType }) }} /></Field>
+                <Field label={t('Service type')}><Choices options={serviceTypes} value={draft.serviceType} onChange={(value) => setDraft({ ...draft, serviceType: value as typeof draft.serviceType })} /></Field>
                 <Field label={t('Environment')}><Choices options={environments} value={draft.environment} onChange={(value) => setDraft({ ...draft, environment: value as typeof draft.environment })} /></Field>
               </div>
               <Field label={t('Status')}><Choices options={databaseStatuses} value={draft.status} onChange={(value) => setDraft({ ...draft, status: value as typeof draft.status })} /></Field>
@@ -236,7 +291,7 @@ export function ResourceDrawer({ resource, existing, resources, today, now, clos
             </>}
             {draft.kind === 'database' && <>
               <div className="field-grid">
-                <Field label={t('Engine')}><Choices options={engines} value={draft.engine} onChange={(value) => { setIsCategoryManuallySet(true); setDraft({ ...draft, engine: value as typeof draft.engine }) }} /></Field>
+                <Field label={t('Engine')}><Choices options={engines} value={draft.engine} onChange={(value) => setDraft({ ...draft, engine: value as typeof draft.engine })} /></Field>
                 <Field label={t('Environment')}><Choices options={environments} value={draft.environment} onChange={(value) => setDraft({ ...draft, environment: value as typeof draft.environment })} /></Field>
               </div>
               <Field label={t('Status')}><Choices options={databaseStatuses} value={draft.status} onChange={(value) => setDraft({ ...draft, status: value as typeof draft.status })} /></Field>
@@ -246,7 +301,7 @@ export function ResourceDrawer({ resource, existing, resources, today, now, clos
               <Field label={t('Provider')}><input required maxLength={120} value={draft.provider} onChange={(event) => setDraft({ ...draft, provider: event.target.value })} /></Field>
               <div className="field-grid">
                 <Field label={t('Billing cycle')}><Choices options={cycles} value={draft.cycle} onChange={(value) => setDraft({ ...draft, cycle: value as typeof draft.cycle })} /></Field>
-                <Field label={t('Amount (USD)')}><input required type="number" min="0" max="999999999" step="0.01" value={Number.isNaN(draft.amount) ? '' : draft.amount} onChange={(event) => setDraft({ ...draft, amount: event.target.valueAsNumber })} /></Field>
+                <Field label={t('Amount ({currency})', { currency: editCurrency })}><input required type="number" min="0" max="999999999" step="0.01" value={Number.isNaN(draft.amount) ? '' : draft.amount} onChange={(event) => setDraft({ ...draft, amount: event.target.valueAsNumber })} /></Field>
               </div>
               <Field label={t('Next billing date')}><input required type="date" value={draft.billsOn} onChange={(event) => setDraft({ ...draft, billsOn: event.target.value })} /></Field>
             </>}
@@ -259,6 +314,14 @@ export function ResourceDrawer({ resource, existing, resources, today, now, clos
                 const Icon = kindIcons[item.kind]
                 return <button className="node-tag mono" type="button" key={item.id} disabled={draft !== resource || working} onClick={() => focusCanvas(item)}><Icon size={13} />{item.name}</button>
               })}</div>
+              <div className="inspector-actions">
+                <button type="button" className="button" disabled={working || draft !== resource} onClick={() => void copyArchitecture(resource, 'mermaid')}><ClipboardCopy size={15} aria-hidden />{t('Copy as Mermaid')}</button>
+                <button type="button" className="button" disabled={working || draft !== resource} onClick={() => void copyArchitecture(resource, 'ascii')}><ClipboardCopy size={15} aria-hidden />{t('Copy as ASCII Tree')}</button>
+              </div>
+              {copyResult && <div className="toast" role={copyResult === 'failed' ? 'alert' : 'status'}>
+                <span>{t(copyResult === 'copied' ? 'Architecture copied to clipboard.' : 'The browser could not copy the architecture.')}</span>
+                <CloseButton onClick={() => setCopyResult(null)} />
+              </div>}
             </section>
             {resource.activity?.length ? <details className="context-history">
               <summary>{t('Context history')}</summary>

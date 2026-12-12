@@ -8,6 +8,7 @@ export type InferredNode = {
   category: InferredCategory
   resourceKind: ResourceKind
   provider: string
+  normalizedName: string
   badge: InferredCategory
   color: string
   edgeColor: string
@@ -257,10 +258,15 @@ export function inferNodeFromUrl(rawInput: string): InferredNode | null {
 
   for (const rule of rules) {
     if (rule.match(parsed)) {
+      const normalizedName = rule.resourceKind === 'domain' || !parsed.port
+        ? parsed.hostname
+        : `${parsed.hostname}:${parsed.port}`
+
       return {
         category: rule.category,
         resourceKind: rule.resourceKind,
         provider: rule.provider,
+        normalizedName,
         badge: rule.category,
         color: `var(--${rule.resourceKind}-tone)`,
         edgeColor: `var(--${rule.resourceKind}-edge)`,

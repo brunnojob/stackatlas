@@ -29,11 +29,12 @@ export function Badge({ status }: { status: Status }) {
   return <span className="badge" data-tone={tone}><Icon size={11} strokeWidth={2} aria-hidden />{t(status)}</span>
 }
 
-export function Modal({ children, close, labelledBy, drawer = false }: {
+export function Modal({ children, close, labelledBy, drawer = false, className }: {
   children: ReactNode
   close: () => void
   labelledBy: string
   drawer?: boolean
+  className?: string
 }) {
   const dialog = useRef<HTMLDialogElement>(null)
   useEffect(() => {
@@ -42,7 +43,7 @@ export function Modal({ children, close, labelledBy, drawer = false }: {
     return () => element?.close()
   }, [])
   return (
-    <dialog ref={dialog} aria-labelledby={labelledBy} className={drawer ? 'modal drawer' : 'modal confirm-modal'}
+    <dialog ref={dialog} aria-labelledby={labelledBy} className={className ?? (drawer ? 'modal drawer' : 'modal confirm-modal')}
       onCancel={(event) => { event.preventDefault(); close() }}
       onClick={(event) => { if (event.target === event.currentTarget) close() }}>
       <div className="modal-content">
