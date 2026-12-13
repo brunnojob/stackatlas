@@ -1,15 +1,15 @@
-import { memo, useEffect, useMemo, useRef, useState } from 'react'
+import { memo, useEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from 'react'
 import { Background, BackgroundVariant, Handle, MarkerType, Position, ReactFlow, ReactFlowProvider, useReactFlow, useStore, type Edge, type Node, type NodeChange, type NodeProps } from '@xyflow/react'
-import { ArrowDown, ArrowRight, ArrowUpRight, Copy, Crosshair, GitFork, List, Magnet, Maximize, Minus, Network, Plus, Redo2, Undo2 } from 'lucide-react'
+import { ArrowDown, ArrowRight, ArrowUpRight, ChevronDown, Copy, Crosshair, Download, GitFork, List, Magnet, Maximize, Minus, Network, Plus, Redo2, Undo2 } from 'lucide-react'
 import { getStatus, kindLabels, resourceKinds, type Project, type Resource, type ResourceKind, type Status } from './model'
 import { Badge, EmptyState, KindIcon, kindIcons } from './ui'
 import { displayChoice, type Message, type Translator } from './i18n'
 import { usePreferences } from './preferences'
 import { demoText } from './demo'
 import { downloadBlob } from './files'
-import { canExportPng, makeTopologyPng, makeTopologySvg } from './topologyExport'
+import { canExportPng, defaultExportPadding, makeTopologyPng, makeTopologySvg, maxExportPadding, type PngScale } from './topologyExport'
 import { SNAP_GRID_SIZE, autoLayout, positionsEqual, snapPosition, type LayoutDirection, type PositionMap } from './layout'
-import { HISTORY_LIMIT, canRedo, canUndo, commitHistory, createHistory, pushHistory, redoHistory, replaceHistoryPresent, undoHistory } from './history'
+import { HISTORY_LIMIT, canRedo, canUndo, commitHistory, pushHistory, redoHistory, replaceHistoryPresent, undoHistory, type HistoryState } from './history'
 
 export type GraphMode = 'graph' | 'list'
 
@@ -146,7 +146,7 @@ function GraphControls({ focus }: { focus: { id: string } | null }) {
   )
 }
 
-export function Topology({ resources, today, mode, setMode, inspect, create, duplicateProject, duplicateDisabled, focus, selectedId }: {
+export function Topology({ resources, today, mode, setMode, inspect, create, duplicateProject, duplicateDisabled, focus, selectedId, layoutHistory, setLayoutHistory }: {
   resources: Resource[]
   today: string
   mode: GraphMode
@@ -157,15 +157,27 @@ export function Topology({ resources, today, mode, setMode, inspect, create, dup
   duplicateDisabled: boolean
   focus: { id: string } | null
   selectedId?: string
+  layoutHistory: HistoryState<PositionMap>
+  setLayoutHistory: Dispatch<SetStateAction<HistoryState<PositionMap>>>
 }) {
   const { t, theme, money } = usePreferences()
   const [exporting, setExporting] = useState(false)
   const [exportError, setExportError] = useState<Message | null>(null)
   const [snapToGridEnabled, setSnapToGridEnabled] = useState(false)
-  const [layoutHistory, setLayoutHistory] = useState(() => createHistory<PositionMap>({}))
   const dragStartPositions = useRef<PositionMap | null>(null)
+  const [exportPadding, setExportPadding] = useState(defaultExportPadding)
+  const [transparent, setTransparent] = useState(false)
+  const [pngScale, setPngScale] = useState<PngScale>(2)
+  const exportMenu = useRef<HTMLDetailsElement>(null)
   const { nodes, edges } = useMemo(() => buildTopology(resources, today, t), [resources, today, t])
   const positions = layoutHistory.present
+  useEffect(() => {
+    function closeOutside(event: PointerEvent) {
+      if (exportMenu.current?.open && event.target instanceof Node && !exportMenu.current.contains(event.target)) exportMenu.current.open = false
+    }
+    document.addEventListener('pointerdown', closeOutside)
+    return () => document.removeEventListener('pointerdown', closeOutside)
+  }, [])
   const selectedNodes = useMemo(() => {
     const duplicate = { run: duplicateProject, disabled: duplicateDisabled }
     return nodes.map((node) => ({
@@ -226,14 +238,15 @@ export function Topology({ resources, today, mode, setMode, inspect, create, dup
       })), edges, {
         canvas: readColor('canvas'), surface: readColor('surface'), border: readColor('strong-border'),
         text: readColor('text'), muted: readColor('muted'), kinds,
-      })
+      }, { padding: exportPadding, transparent })
       if (!graph) return
+      if (exportMenu.current) exportMenu.current.open = false
       const svg = new Blob([graph.svg], { type: 'image/svg+xml;charset=utf-8' })
-      if (format === 'png' && !canExportPng(graph.width, graph.height)) {
+      if (format === 'png' && !canExportPng(graph.width, graph.height, pngScale)) {
         setExportError('This graph is too large for PNG. Export SVG instead.')
         return
       }
-      const image = format === 'svg' ? svg : await makeTopologyPng(svg, graph.width, graph.height)
+      const image = format === 'svg' ? svg : await makeTopologyPng(svg, graph.width, graph.height, pngScale)
       downloadBlob(image, `stackatlas-topology.${format}`)
     } catch {
       setExportError('The topology image could not be exported.')
@@ -256,10 +269,23 @@ export function Topology({ resources, today, mode, setMode, inspect, create, dup
             <button type="button" className="button" disabled={!canUndo(layoutHistory)} title={t('Undo')} aria-label={t('Undo layout')} onClick={() => setLayoutHistory((history) => undoHistory(history))}><Undo2 size={14} /></button>
             <button type="button" className="button" disabled={!canRedo(layoutHistory)} title={t('Redo')} aria-label={t('Redo layout')} onClick={() => setLayoutHistory((history) => redoHistory(history))}><Redo2 size={14} /></button>
           </>}
-          {nodes.length > 0 && <>
-            <button type="button" className="button" disabled={exporting} onClick={() => void exportImage('svg')}>{t('Export SVG')}</button>
-            <button type="button" className="button" disabled={exporting} onClick={() => void exportImage('png')}>{t('Export PNG')}</button>
-          </>}
+          {nodes.length > 0 && <details className="export-menu" ref={exportMenu} onKeyDown={(event) => {
+            if (event.key === 'Escape' && exportMenu.current?.open) {
+              exportMenu.current.open = false
+              exportMenu.current.querySelector('summary')?.focus()
+            }
+          }}>
+            <summary className="button" aria-label={t('Export image')}><Download size={15} aria-hidden />{t('Export')}<ChevronDown size={13} aria-hidden /></summary>
+            <div className="export-options" role="group" aria-label={t('Image export options')}>
+              <label className="export-field"><span>{t('Padding')}</span><input type="number" min={0} max={maxExportPadding} step={4} value={exportPadding} onChange={(event) => setExportPadding(Math.min(maxExportPadding, Math.max(0, Math.round(Number(event.target.value) || 0))))} /></label>
+              <label className="checkbox-row"><input type="checkbox" checked={transparent} onChange={(event) => setTransparent(event.target.checked)} />{t('Transparent background')}</label>
+              <label className="export-field"><span>{t('PNG scale')}</span><select value={pngScale} onChange={(event) => setPngScale(Number(event.target.value) as PngScale)}><option value={2}>2×</option><option value={3}>3×</option></select></label>
+              <div className="export-buttons">
+                <button type="button" className="button" disabled={exporting} onClick={() => void exportImage('svg')}>{t('Export SVG')}</button>
+                <button type="button" className="button" disabled={exporting} onClick={() => void exportImage('png')}>{t('Export PNG ({scale}×)', { scale: pngScale })}</button>
+              </div>
+            </div>
+          </details>}
           <div className="segmented" aria-label={t('Topology view')}>
             <button type="button" aria-pressed={mode === 'graph'} onClick={() => setMode('graph')}><GitFork size={14} />{t('Graph')}</button>
             <button type="button" aria-pressed={mode === 'list'} onClick={() => setMode('list')}><List size={15} />{t('List')}</button>
