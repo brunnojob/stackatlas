@@ -128,7 +128,11 @@ export function formatProjectMarkdown(
   // only services marked Paused; Critical (and Healthy) services stay. The
   // database summary is not a service, so the paused toggle leaves it alone.
   const visibleDomains = showDomains ? domains : []
-  const visibleServices = services.filter((s) => showPaused || s.status !== 'Paused')
+  // Compare case-insensitively (and accept the pt-BR label) so a service is
+  // hidden only when it is actually marked Paused, never when it is Critical.
+  const isPausedStatus = (status: unknown) => typeof status === 'string'
+    && ['paused', 'pausado'].includes(status.trim().toLowerCase())
+  const visibleServices = services.filter((s) => showPaused || !isPausedStatus(s.status))
   const visibleDatabases = databases
 
   // Hosting information, when present, comes from linked subscriptions
@@ -140,8 +144,20 @@ export function formatProjectMarkdown(
     const text = value?.trim()
     if (text && !hostingValues.includes(text)) hostingValues.push(text)
   }
-  const projectHosting = (project as Project & { hosting?: unknown }).hosting
-  if (typeof projectHosting === 'string') pushHosting(displayChoice(projectHosting, tr))
+  const pushHostingValue = (value: unknown): void => {
+    if (typeof value === 'string') pushHosting(displayChoice(value, tr))
+    else if (Array.isArray(value)) value.forEach(pushHostingValue)
+    else if (value && typeof value === 'object') {
+      const entry = value as { provider?: unknown; name?: unknown; hosting?: unknown }
+      const provider = typeof entry.provider === 'string' ? displayChoice(entry.provider, tr).trim() : ''
+      const name = typeof entry.name === 'string' ? displayChoice(entry.name, tr).trim() : ''
+      if (provider || name) pushHosting(provider && name && provider !== name ? `${provider} (${name})` : provider || name)
+      else pushHostingValue(entry.hosting)
+    }
+  }
+  const projectRecord = project as Project & { hosting?: unknown; hostingProvider?: unknown }
+  pushHostingValue(projectRecord.hosting)
+  pushHostingValue(projectRecord.hostingProvider)
   const hostingSubscriptionIds = new Set<string>(subscriptions.map((s) => s.id))
   for (const resource of [...databases, ...services]) {
     for (const id of resource.subscriptionIds ?? []) hostingSubscriptionIds.add(id)
@@ -152,6 +168,19 @@ export function formatProjectMarkdown(
     const provider = displayChoice(found.provider ?? '', tr).trim()
     const name = displayChoice(found.name ?? '', tr).trim()
     pushHosting(provider && name && provider !== name ? `${provider} (${name})` : provider || name)
+  }
+  // Any other explicit hosting information carried on a linked resource, or
+  // a subscription linked from a linked domain, is reported the same way.
+  // Canonical resources carry neither, so this never invents a Hosting row.
+  for (const resource of links) pushHostingValue((resource as { hosting?: unknown }).hosting)
+  for (const domain of domains) {
+    for (const id of (domain as { subscriptionIds?: string[] }).subscriptionIds ?? []) {
+      const found = resources.find((r) => r.id === id)
+      if (!found || found.kind !== 'subscription') continue
+      const provider = displayChoice(found.provider ?? '', tr).trim()
+      const name = displayChoice(found.name ?? '', tr).trim()
+      pushHosting(provider && name && provider !== name ? `${provider} (${name})` : provider || name)
+    }
   }
   const hosting = hostingValues.join(', ')
 
