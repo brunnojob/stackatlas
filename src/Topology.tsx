@@ -193,18 +193,15 @@ export function Topology({ resources, today, mode, setMode, inspect, create, dup
   }
 
   function handleNodesChange(changes: NodeChange<ResourceNode>[]) {
-    let next: PositionMap = {}
+    let next: PositionMap = new Map()
     let changed = false
     for (const change of changes) {
       if (change.type !== 'position' || !change.position) continue
       changed = true
-      next = {
-        ...next,
-        [change.id]: snapToGridEnabled ? snapPosition(change.position) : change.position,
-      }
+      next.set(change.id, snapToGridEnabled ? snapPosition(change.position) : change.position)
     }
     if (changed) {
-      const dragged = next
+      const dragged = Object.fromEntries(next)
       setLayoutHistory((history) => replaceHistoryPresent(history, { ...history.present, ...dragged }))
     }
   }

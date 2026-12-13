@@ -5,7 +5,7 @@ export interface Position {
   y: number
 }
 
-export type PositionMap = Record<string, Position>
+export type PositionMap = Map<string, Position>
 
 export interface LayoutNodeInput {
   id: string
@@ -46,15 +46,20 @@ export function snapPosition(position: Position, gridSize: number = SNAP_GRID_SI
 }
 
 export function snapPositions(positions: PositionMap, gridSize: number = SNAP_GRID_SIZE): PositionMap {
-  return Object.fromEntries(
-    Object.entries(positions).map(([id, position]) => [id, snapPosition(position, gridSize)]),
-  )
+  const result = new Map()
+  for (const [id, position] of positions) {
+    result.set(id, snapPosition(position, gridSize))
+  }
+  return result
 }
 
 export function positionsEqual(a: PositionMap, b: PositionMap): boolean {
-  const aIds = Object.keys(a)
-  if (aIds.length !== Object.keys(b).length) return false
-  return aIds.every((id) => a[id].x === b[id]?.x && a[id].y === b[id]?.y)
+  if (a.size !== b.size) return false
+  for (const [id, pos] of a) {
+    const other = b.get(id)
+    if (!other || other.x !== pos.x || other.y !== pos.y) return false
+  }
+  return true
 }
 
 /**
@@ -69,7 +74,7 @@ export function withPositions<T extends { id: string; position: Position }>(
   positions: PositionMap,
 ): T[] {
   return nodes.map((node) => {
-    const position = positions[node.id]
+    const position = positions.get(node.id)
     return position ? { ...node, position } : node
   })
 }
@@ -146,13 +151,13 @@ export function autoLayout(
 
   const orderedLayers = [...layers.entries()].sort(([a], [b]) => a - b)
   const widest = Math.max(0, ...orderedLayers.map(([, layerIds]) => layerIds.length))
-  const positions: PositionMap = {}
+  const positions = new Map<string, Position>()
   for (const [layer, layerIds] of orderedLayers) {
     const offset = ((widest - layerIds.length) * (direction === 'TB' ? stepX : stepY)) / 2
     layerIds.forEach((id, index) => {
-      positions[id] = direction === 'TB'
+      positions.set(id, direction === 'TB'
         ? { x: originX + offset + index * stepX, y: originY + layer * stepY }
-        : { x: originX + layer * stepX, y: originY + offset + index * stepY }
+        : { x: originX + layer * stepX, y: originY + offset + index * stepY })
     })
   }
   return positions

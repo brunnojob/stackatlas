@@ -103,7 +103,7 @@ function WorkspaceApp({ query }: { query: WorkspaceQuery | undefined }) {
   const { t, theme, setTheme, language, setLanguage, currency } = usePreferences()
   const [view, setView] = useState(getView)
   const [graphMode, setGraphMode] = useState(getGraphMode)
-  const [layoutHistory, setLayoutHistory] = useState(() => createHistory<PositionMap>({}))
+  const [layoutHistory, setLayoutHistory] = useState(() => createHistory<PositionMap>(new Map()))
   const [now, setNow] = useState(Date.now)
   const [initializationError, setInitializationError] = useState(false)
   const [permission, setPermission] = useState(notificationPermission)
