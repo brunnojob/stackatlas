@@ -37,11 +37,11 @@ const endpointSchema = z.string().trim().max(500).refine((value) => {
   if (!value) return true
   try {
     const url = new URL(value)
-    return url.protocol === 'https:' && !url.username && !url.password
+    return url.protocol === 'https:' && !url.username && !url.password && !url.search && !url.hash
   } catch {
     return false
   }
-}, 'Use an HTTPS URL without credentials.')
+}, 'Use an HTTPS URL without credentials, query parameters, or a fragment.')
 
 const domainSchema = z.strictObject({
   ...commonFields,

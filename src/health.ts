@@ -42,6 +42,7 @@ export async function checkEndpoint(value: string, { signal, timeoutMs = endpoin
     mode,
     cache: 'no-store',
     redirect: 'follow',
+    credentials: 'omit',
     signal: controller.signal,
   })
 
