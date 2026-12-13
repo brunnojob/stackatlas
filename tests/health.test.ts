@@ -1,7 +1,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { z } from 'zod'
 import { checkEndpoint, httpsUrl, resourceEndpoint } from '../src/health'
-import { exportSchema, resourceSchema, type Resource } from '../src/model'
+import { exportSchema, makeResource, resourceSchema, stripEmptyEndpoint, type Resource } from '../src/model'
 
 const originalFetch = globalThis.fetch
 
@@ -46,12 +47,33 @@ test('service endpoint URLs are validated and optional in stored resources', () 
   assert.ok(resourceSchema.safeParse(withoutUrl).success)
 })
 
-test('a backup with an ordinary new service can be imported', () => {
-  const newService = { kind: 'service', id: 'new-svc', name: 'New Service', notes: '', serviceType: 'API', environment: 'Prod', status: 'Healthy', subscriptionIds: [] }
+test('a backup with an ordinary new service can be imported by the current reader', () => {
+  const created = makeResource('service', '2026-01-01')
+  assert.equal(created.kind, 'service')
+  assert.ok(!('url' in created))
+  const newService = { ...created, name: 'New Service' }
   const backup = {
     format: 'stackatlas', version: 1, exportedAt: new Date().toISOString(), currency: 'USD', resources: [newService],
   }
-  assert.ok(exportSchema.safeParse(backup).success)
+  const exported = JSON.parse(JSON.stringify(backup)) as typeof backup
+  assert.ok(exportSchema.safeParse(exported).success)
+  // The reader before endpoint support: a strict service schema without `url`.
+  const currentReaderService = z.strictObject({
+    id: z.string(), name: z.string(), notes: z.string(), kind: z.literal('service'),
+    serviceType: z.string(), environment: z.string(), status: z.string(), subscriptionIds: z.array(z.string()),
+  })
+  assert.ok(currentReaderService.safeParse(exported.resources[0]).success)
+  assert.ok(!currentReaderService.safeParse({ ...newService, url: '' }).success)
+})
+
+test('an empty endpoint is omitted from saved and exported service records', () => {
+  const parsed = resourceSchema.parse({ ...service, url: '' })
+  assert.ok(!('url' in parsed))
+  assert.ok(!JSON.stringify(parsed).includes('"url"'))
+  assert.ok(!('url' in stripEmptyEndpoint({ ...service, url: '' } as Resource)))
+  const parsedValid = resourceSchema.parse(service)
+  assert.equal(parsedValid.kind === 'service' ? parsedValid.url : undefined, 'https://api.example.com/health')
+  assert.deepEqual(stripEmptyEndpoint(service as unknown as Resource), service)
 })
 
 test('a backup import cannot restore a service endpoint that carries credentials', () => {
