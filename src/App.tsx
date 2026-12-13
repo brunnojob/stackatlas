@@ -143,18 +143,22 @@ function WorkspaceApp({ query }: { query: WorkspaceQuery | undefined }) {
   }, [])
 
   useEffect(() => {
-    if (!canSearch) return
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.isComposing || event.altKey || event.shiftKey) return
       if (!(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== 'k') return
       if (event.target instanceof Element && event.target.closest('form, [contenteditable="true"]')) return
-      if (document.querySelector('dialog[open]')) return
+      // A passphrase (or any other non-palette) dialog blocks Ctrl/Cmd+K, but the
+      // palette is itself a <dialog>, so exclude it to keep toggle-close working.
+      if (passphraseDialogOpen) return
+      const hasBlockingDialog = Array.from(document.querySelectorAll('dialog[open]')).some((dialog) => !dialog.classList.contains('command-palette'))
+      if (hasBlockingDialog) return
+      if (!commandPaletteOpen && !canSearch) return
       event.preventDefault()
       if (!event.repeat) setCommandPaletteOpen((open) => !open)
     }
     window.addEventListener('keydown', handleKeyDown)
     return () => window.removeEventListener('keydown', handleKeyDown)
-  }, [canSearch])
+  }, [canSearch, commandPaletteOpen, passphraseDialogOpen])
 
   useEffect(() => {
     if (!canSearch || commandPaletteOpen || !singleKeyShortcuts) return
@@ -286,12 +290,9 @@ function WorkspaceApp({ query }: { query: WorkspaceQuery | undefined }) {
 
     try {
       const imported = await readBackup(file)
-      const current = await readWorkspace()
-      if (current?.resources.length) {
-        setConfirmation({ title: 'Import this backup?', detail: 'This backup will replace your saved workspace with {count} resources in {currency}.', label: 'Import JSON', replacement: imported, message: 'Workspace imported' })
-      } else {
-        await replace(imported, 'Workspace imported')
-      }
+      // No pre-read: replaceWorkspace re-checks emptiness inside its read-write
+      // transaction, so a record saved in another tab meanwhile is not silently overwritten.
+      await replace(imported, 'Workspace imported', () => setConfirmation({ title: 'Import this backup?', detail: 'This backup will replace your saved workspace with {count} resources in {currency}.', label: 'Import JSON', replacement: imported, message: 'Workspace imported' }))
     } catch (error) {
       if (error instanceof EncryptedBackupError) {
         setDecrypting({ backup: error.backup, fileName: file.name })
@@ -308,18 +309,14 @@ function WorkspaceApp({ query }: { query: WorkspaceQuery | undefined }) {
     setBusy(true)
     try {
       const imported = await readBackupFile(new File([JSON.stringify(decrypting.backup)], decrypting.fileName, { type: 'application/json' }), decryptPassphrase)
-      const current = await readWorkspace()
-      if (current?.resources.length) {
-        await replace(imported, 'Workspace imported', () => setConfirmation({ title: 'Import this backup?', detail: 'This backup will replace your saved workspace with {count} resources in {currency}.', label: 'Import JSON', replacement: imported, message: 'Workspace imported' }))
-        setDecrypting(null)
-        setDecryptPassphrase('')
-        setDecryptError(null)
-      } else {
-        await replace(imported, 'Workspace imported')
-        setDecrypting(null)
-        setDecryptPassphrase('')
-        setDecryptError(null)
-      }
+      // Atomic: replaceWorkspace checks emptiness inside the same read-write
+      // transaction that replaces the workspace. A concurrent write queued after
+      // decryption (or after any earlier read) is therefore seen inside that
+      // transaction, kept intact, and surfaced via the confirmation callback.
+      await replace(imported, 'Workspace imported', () => setConfirmation({ title: 'Import this backup?', detail: 'This backup will replace your saved workspace with {count} resources in {currency}.', label: 'Import JSON', replacement: imported, message: 'Workspace imported' }))
+      setDecrypting(null)
+      setDecryptPassphrase('')
+      setDecryptError(null)
     } catch (error) {
       if (error instanceof Error && (error.message === 'A passphrase is required.' || error.message === 'The passphrase is incorrect or the backup is corrupted.' || error.message === 'The encrypted backup is invalid.')) {
         setDecryptError(error.message as Message)
