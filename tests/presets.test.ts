@@ -5,9 +5,11 @@ import { exportSchema } from '../src/model'
 
 const t = (s: string) => s
 
-test('starter presets match required curated templates', () => {
+test('starter presets keep the curated templates alongside the new examples', () => {
   assert.deepEqual(presets.map((p) => p.label), [
     'Indie SaaS',
+    'Self-Hosted Homelab',
+    'Multi-Env App',
     'Self-Hosted Docker Stack',
     'IoT / Embedded Pipeline',
   ])
@@ -42,4 +44,29 @@ test('makePreset creates an editable starter project with linked resources', () 
   assert.deepEqual(service.subscriptionIds, [sub.id])
   // template is just normal workspace data (no special flag) so it can be edited/cleared like any resource
   assert.equal('template' in project, false)
+})
+
+test('Multi-Env App preset links staging and production resources', () => {
+  const now = new Date('2026-01-01T00:00:00.000Z')
+  const multiEnv = presets.find((p) => p.label === 'Multi-Env App')
+  assert.ok(multiEnv)
+  const resources = makePreset(multiEnv, t as never, now)
+  const parsed = exportSchema.safeParse({
+    format: 'stackatlas',
+    version: 1,
+    exportedAt: now.toISOString(),
+    resources,
+  })
+  assert.equal(parsed.success, true)
+
+  const project = resources.find((r) => r.kind === 'project')
+  const databases = resources.filter((r) => r.kind === 'database')
+  const services = resources.filter((r) => r.kind === 'service')
+  assert.ok(project)
+  assert.equal(databases.length, 2)
+  assert.equal(services.length, 2)
+  assert.deepEqual(project.databaseIds, databases.map((r) => r.id))
+  assert.deepEqual(project.serviceIds, services.map((r) => r.id))
+  assert.deepEqual(databases.map((r) => r.environment).sort(), ['Prod', 'Staging'])
+  assert.deepEqual(services.map((r) => r.environment).sort(), ['Prod', 'Staging'])
 })
