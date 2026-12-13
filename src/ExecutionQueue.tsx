@@ -66,9 +66,9 @@ function ProjectCard({ project, resources, now, today, focus, actions }: {
       })}</div> : <p>{t('No linked resources')}</p>}
     </div>
     <div className="markdown-options">
-      <label className="checkbox-row"><input type="checkbox" checked={showCost} onChange={(event) => setShowCost(event.target.checked)} />{t('Show cost estimates')}</label>
-      <label className="checkbox-row"><input type="checkbox" checked={showDomains} onChange={(event) => setShowDomains(event.target.checked)} />{t('Show domains')}</label>
-      <label className="checkbox-row"><input type="checkbox" checked={showPaused} onChange={(event) => setShowPaused(event.target.checked)} />{t('Show paused services')}</label>
+      <label className="checkbox-row" htmlFor={`markdown-cost-${project.id}`}><input id={`markdown-cost-${project.id}`} type="checkbox" checked={showCost} onChange={(event) => setShowCost(event.target.checked)} />{t('Show cost estimates')}</label>
+      <label className="checkbox-row" htmlFor={`markdown-domains-${project.id}`}><input id={`markdown-domains-${project.id}`} type="checkbox" checked={showDomains} onChange={(event) => setShowDomains(event.target.checked)} />{t('Show domains')}</label>
+      <label className="checkbox-row" htmlFor={`markdown-paused-${project.id}`}><input id={`markdown-paused-${project.id}`} type="checkbox" checked={showPaused} onChange={(event) => setShowPaused(event.target.checked)} />{t('Show paused services')}</label>
     </div>
     <div className="project-actions">
       <button className="button primary" type="button" onClick={() => actions.logContext(project)}><Zap size={15} />{t('Quick log context')}</button>

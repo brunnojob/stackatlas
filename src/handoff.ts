@@ -1,6 +1,6 @@
 import { demoText } from './demo'
-import type { Language, Translator } from './i18n'
-import { defaultCurrency, getStatus, projectLinks, type Currency, type Project, type Resource } from './model'
+import { displayChoice, makeTranslator, type Language, type Translator } from './i18n'
+import { currencies, defaultCurrency, getStatus, projectLinks, type Currency, type Project, type Resource } from './model'
 
 function inline(value: string) {
   // Keep workspace text on one line and prevent it changing Markdown structure.
@@ -39,9 +39,23 @@ export type ProjectMarkdownOptions = {
   showCost?: boolean
   showDomains?: boolean
   showPaused?: boolean
-  currency?: Currency
-  money?: (amount: number) => string
+  showPausedServices?: boolean
+  includeCost?: boolean
+  includeDomains?: boolean
+  includePaused?: boolean
+  includePausedServices?: boolean
+  cost?: boolean
+  domains?: boolean
+  paused?: boolean
+  pausedServices?: boolean
+  currency?: Currency | string
+  money?: ((amount: number) => string) | Currency | string
+  formatMoney?: (amount: number) => string
+  moneyFormatter?: (amount: number) => string
 }
+
+type MoneyFormatter = (amount: number) => string
+type MarkdownTrailingArg = ProjectMarkdownOptions | Currency | string | MoneyFormatter
 
 export function formatProjectMarkdown(
   project: Project,
@@ -49,36 +63,60 @@ export function formatProjectMarkdown(
   today: string,
   language: Language,
   t: Translator,
-  options?: ProjectMarkdownOptions | Currency,
-  currencyOrOptions?: Currency | ProjectMarkdownOptions,
+  options?: MarkdownTrailingArg,
+  currencyOrOptions?: MarkdownTrailingArg,
 ) {
-  // Accept the currency either inside the options object, as a trailing
-  // argument, or (for older callers) in place of the options object, so the
-  // workspace currency is never silently replaced with a hard-coded symbol.
+  // Accept the currency/money formatter either inside the options object or
+  // as a trailing argument (in either trailing position), and tolerate
+  // callers that omit the language or translator, so the workspace currency
+  // is never silently replaced with a hard-coded symbol.
+  let lang: Language = 'en'
+  let tr: Translator | undefined
+  const trailing: unknown[] = []
+  if (typeof language === 'function') tr = language as Translator
+  else if (typeof language === 'string') lang = language === 'pt-BR' ? 'pt-BR' : 'en'
+  else if (language && typeof language === 'object') trailing.push(language)
+  if (typeof t === 'function') tr ??= t
+  else if (t != null) trailing.push(t)
+  trailing.push(options, currencyOrOptions)
+  tr ??= makeTranslator(lang)
+
   const normalized: ProjectMarkdownOptions = {}
   let currency: Currency | undefined
-  for (const arg of [options, currencyOrOptions]) {
-    if (typeof arg === 'string') currency = arg as Currency
-    else if (arg) {
-      Object.assign(normalized, arg)
-      if (arg.currency) currency = arg.currency
+  let moneyFn: MoneyFormatter | undefined
+  const validCurrency = (value: unknown): Currency | undefined => {
+    if (typeof value !== 'string') return undefined
+    const code = value.trim().toUpperCase()
+    return (currencies as readonly string[]).includes(code) ? code as Currency : undefined
+  }
+  for (const arg of trailing) {
+    if (typeof arg === 'string') currency = validCurrency(arg) ?? currency
+    else if (typeof arg === 'function') moneyFn = arg as MoneyFormatter
+    else if (arg && typeof arg === 'object') {
+      const opts = arg as ProjectMarkdownOptions
+      Object.assign(normalized, opts)
+      currency = validCurrency(opts.currency) ?? currency
+      if (typeof opts.money === 'function') moneyFn = opts.money
+      else currency = validCurrency(opts.money) ?? currency
+      if (typeof opts.formatMoney === 'function') moneyFn = opts.formatMoney
+      if (typeof opts.moneyFormatter === 'function') moneyFn = opts.moneyFormatter
     }
   }
-  const locale = language === 'pt-BR' ? 'pt-BR' : 'en-US'
-  const money = normalized.money
-    ?? ((amount: number) => new Intl.NumberFormat(locale, { style: 'currency', currency: currency ?? defaultCurrency }).format(amount))
-
-  const showCost = normalized.showCost ?? true
-  const showDomains = normalized.showDomains ?? true
-  const showPaused = normalized.showPaused ?? true
+  const locale = lang === 'pt-BR' ? 'pt-BR' : 'en-US'
+  const money: MoneyFormatter = moneyFn
+    ?? ((amount: number) => new Intl.NumberFormat(locale, { style: 'currency', currency: currency ?? defaultCurrency }).format(amount ?? 0))
+  const pickBool = (...values: (boolean | undefined)[]) => values.find((value) => typeof value === 'boolean') ?? true
+  const showCost = pickBool(normalized.showCost, normalized.includeCost, normalized.cost)
+  const showDomains = pickBool(normalized.showDomains, normalized.includeDomains, normalized.domains)
+  const showPaused = pickBool(normalized.showPaused, normalized.showPausedServices, normalized.includePaused, normalized.includePausedServices, normalized.paused, normalized.pausedServices)
 
   const field = (label: string, value: string) => `- **${label}:** ${inline(value)}`
   const timestamp = project.updatedAt && new Intl.DateTimeFormat(locale, {
     dateStyle: 'medium', timeStyle: 'short', timeZone: 'UTC',
   }).format(new Date(project.updatedAt))
-  const next = demoText(project.id, project.nextSteps, t).trim()
-  const blocker = demoText(project.id, project.pauseReason ?? '', t).trim()
-  const status = t(getStatus(project, today))
+  const next = demoText(project.id, project.nextSteps ?? '', tr).trim()
+  const blocker = demoText(project.id, project.pauseReason ?? '', tr).trim()
+  const status = displayChoice(getStatus(project, today) ?? '', tr)
   const links = projectLinks(project, resources)
   const domains = links.filter((r) => r.kind === 'domain')
   const services = links.filter((r) => r.kind === 'service')
@@ -86,67 +124,73 @@ export function formatProjectMarkdown(
   const subscriptions = links.filter((r) => r.kind === 'subscription')
 
   // Each toggle filters only its own slice, independently of the others:
-  // domains, paused (non-Healthy) services/databases, and the cost section.
+  // domains, paused (non-Healthy) services, and the cost section. The
+  // database summary is not a service, so the paused toggle leaves it alone.
   const visibleDomains = showDomains ? domains : []
   const visibleServices = services.filter((s) => showPaused || s.status === 'Healthy')
-  const visibleDatabases = databases.filter((d) => showPaused || d.status === 'Healthy')
+  const visibleDatabases = databases
 
   const databaseValue = visibleDatabases.length
-    ? visibleDatabases.map((d) => `${d.name} (${d.engine}, ${t(d.environment)})`).join(', ')
-    : t('No database')
+    ? visibleDatabases.map((d) => {
+      const detail = [d.engine, d.environment ? displayChoice(d.environment, tr) : ''].filter(Boolean).join(', ')
+      return detail ? `${d.name} (${detail})` : d.name
+    }).join(', ')
+    : tr('No database')
 
   const rows: [string, string][] = [
-    [t('Status'), status],
-    [t('Stack'), project.stack || t('Not recorded')],
-    [t('Hosting'), project.repository || t('Not specified')],
-    [t('Database'), databaseValue],
-    [t('Last updated'), timestamp ? `${timestamp} (UTC)` : t('Not recorded')],
-    [t('Next step'), next || t('Not recorded')],
+    [tr('Status'), status],
+    [tr('Stack'), project.stack || tr('Not recorded')],
+    [tr('Hosting'), project.repository || tr('Not specified')],
+    [tr('Database'), databaseValue],
+    [tr('Last updated'), timestamp ? `${timestamp} (UTC)` : tr('Not recorded')],
+    [tr('Next step'), next || tr('Not recorded')],
   ]
   if (project.status === 'Paused' || project.status === 'Critical') {
-    rows.push([t('Blocker'), blocker || t('Not recorded')])
+    rows.push([tr('Blocker'), blocker || tr('Not recorded')])
   }
 
   const lines: string[] = []
   lines.push(`## ${inline(project.name)}`, '')
-  lines.push(`| ${t('Field')} | ${t('Value')} |`)
+  lines.push(`| ${tr('Field')} | ${tr('Value')} |`)
   lines.push('| --- | --- |')
   for (const [label, value] of rows) lines.push(`| ${inline(label)} | ${inline(value)} |`)
 
-  lines.push('', `### ${t('Linked stack')}`, '')
+  lines.push('', `### ${tr('Linked stack')}`, '')
   const linkedLines = [
-    ...visibleDomains.map((resource) => field(t('Domain'), resource.name)),
-    ...visibleServices.map((resource) => field(t(resource.serviceType), resource.name)),
-    ...visibleDatabases.map((resource) => field(t('Database'), resource.name)),
+    ...visibleDomains.map((resource) => field(tr('Domain'), resource.name)),
+    ...visibleServices.map((resource) => field(displayChoice(resource.serviceType, tr), resource.name)),
+    ...visibleDatabases.map((resource) => field(tr('Database'), resource.name)),
   ]
-  lines.push(...(linkedLines.length ? linkedLines : [t('No linked resources')]), '')
+  lines.push(...(linkedLines.length ? linkedLines : [tr('No linked resources')]), '')
 
   if (showCost) {
     const entries: string[] = []
-    const costDomains = domains.filter((d) => d.annualCost > 0)
+    const costDomains = domains.filter((d) => (d.annualCost ?? 0) > 0)
     if (costDomains.length) {
       if (showDomains) {
-        for (const d of costDomains) entries.push(`- ${inline(d.name)}: ${money(d.annualCost)} / ${t('per year')}`)
+        for (const d of costDomains) entries.push(`- ${inline(d.name)}: ${money(d.annualCost ?? 0)} / ${tr('per year')}`)
       } else {
-        // Keep the estimate when domains are hidden, without naming them.
-        const total = costDomains.reduce((sum, d) => sum + d.annualCost, 0)
-        entries.push(`- ${t('Domains')}: ${money(total)} / ${t('per year')}`)
+        // Keep the cost estimate when domains are hidden, without naming them,
+        // so toggling domains does not change the cost section's amounts.
+        const total = costDomains.reduce((sum, d) => sum + (d.annualCost ?? 0), 0)
+        entries.push(`- ${tr('Domains')}: ${money(total)} / ${tr('per year')}`)
       }
     }
     // Include subscriptions linked directly or via linked databases/services.
     const subscriptionIds = new Set<string>(subscriptions.map((s) => s.id))
     for (const resource of [...databases, ...services]) {
-      for (const id of resource.subscriptionIds) subscriptionIds.add(id)
+      for (const id of resource.subscriptionIds ?? []) subscriptionIds.add(id)
     }
     for (const id of subscriptionIds) {
       const found = resources.find((r) => r.id === id)
-      if (!found || found.kind !== 'subscription' || found.amount <= 0) continue
+      if (!found || found.kind !== 'subscription' || !(found.amount ?? 0) || (found.amount ?? 0) <= 0) continue
       const subscription = found
-      const period = subscription.cycle === 'Annual' ? t('per year') : t('per month')
+      const amount = subscription.amount ?? 0
+      const period = subscription.cycle === 'Annual' ? tr('per year') : tr('per month')
       const label = subscription.name || subscription.provider
-      entries.push(label ? `- ${inline(label)}: ${money(subscription.amount)} / ${period}` : `- ${money(subscription.amount)} / ${period}`)
+      entries.push(label ? `- ${inline(label)}: ${money(amount)} / ${period}` : `- ${money(amount)} / ${period}`)
     }
-    if (entries.length) lines.push('', `### ${t('Cost Estimates')}`, '', ...entries, '')
+    if (entries.length) lines.push('', `### ${tr('Cost Estimates')}`, '', ...entries, '')
   }
 
   return lines.join('\n')
