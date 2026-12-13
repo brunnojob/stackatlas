@@ -7,6 +7,7 @@ type Item = {
   type: string
   domain: string
   keywords: string[]
+  category?: string
 }
 
 const exportAction: Item = {
@@ -50,6 +51,43 @@ test('arrow keys move and wrap the active selection', () => {
   const ranked = rankItems([exportAction, exportProject], 'Export')
   assert.deepEqual(resolvePaletteKey('ArrowDown', { items: ranked, activeIndex: 1 }), { type: 'move', index: 0 })
   assert.deepEqual(resolvePaletteKey('ArrowUp', { items: ranked, activeIndex: 0 }), { type: 'move', index: 1 })
+})
+
+test('exact resource name ranks ahead of an action with the same exact name', () => {
+  const exactAction: Item = {
+    name: 'Export',
+    type: 'Download all saved projects and resources as JSON.',
+    domain: '',
+    keywords: ['download'],
+    category: 'Actions',
+  }
+  const exactProject: Item = { ...exportProject, category: 'Execution Queue' }
+  const ranked = rankItems([exactAction, exactProject], 'Export')
+  assert.equal(ranked[0]?.name, 'Export')
+  assert.equal(ranked[0]?.category, 'Execution Queue')
+  assert.deepEqual(resolvePaletteKey('Enter', { items: ranked, activeIndex: 0 }), {
+    type: 'select',
+    item: exactProject,
+  })
+})
+
+test('exact name match ignores surrounding whitespace in the resource name', () => {
+  const paddedProject: Item = { ...exportProject, name: '  Export  ' }
+  const ranked = rankItems([exportAction, paddedProject], 'Export')
+  assert.equal(ranked[0]?.name, '  Export  ')
+  assert.deepEqual(resolvePaletteKey('Enter', { items: ranked, activeIndex: 0 }), {
+    type: 'select',
+    item: paddedProject,
+  })
+})
+
+test('actions stay reachable with ArrowDown after an exact project match', () => {
+  const ranked = rankItems([exportAction, exportProject], 'Export')
+  assert.deepEqual(resolvePaletteKey('ArrowDown', { items: ranked, activeIndex: 0 }), { type: 'move', index: 1 })
+  assert.deepEqual(resolvePaletteKey('Enter', { items: ranked, activeIndex: 1 }), {
+    type: 'select',
+    item: exportAction,
+  })
 })
 
 test('Escape closes the palette even when there are no results', () => {
