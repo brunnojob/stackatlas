@@ -1,5 +1,5 @@
 import { useEffect, useRef } from 'react'
-import { ArrowUpRight, ClipboardCopy, Copy, Crosshair, FolderKanban, GitBranch, Plus, Zap } from 'lucide-react'
+import { ArrowUpRight, ClipboardCopy, Copy, Crosshair, FolderKanban, GitBranch, Layers3, Plus, Zap } from 'lucide-react'
 import { demoText } from './demo'
 import { byRecentActivity, getStatus, projectLinks, type Project, type Resource } from './model'
 import { usePreferences } from './preferences'
@@ -69,18 +69,22 @@ function ProjectCard({ project, resources, now, today, focus, actions }: {
   </article>
 }
 
-export function ExecutionQueue({ resources, today, now, focus, create, ...actions }: QueueActions & {
+export function ExecutionQueue({ resources, today, now, focus, create, loadStarterTemplate, ...actions }: QueueActions & {
   resources: Resource[]
   today: string
   now: number
   focus: { id: string } | null
   create: () => void
+  loadStarterTemplate?: () => void
 }) {
   const { t } = usePreferences()
   const projects = resources.filter((resource) => resource.kind === 'project').sort(byRecentActivity)
   if (!projects.length) return <section className="panel"><EmptyState icon={<FolderKanban size={25} />} title={t('No projects in the queue.')}>
     <p>{t('Add a project and record its next step to get started.')}</p>
-    <button type="button" className="button primary" onClick={create}><Plus size={15} />{t('Add project')}</button>
+    <div className="empty-actions">
+      <button type="button" className="button primary" onClick={create}><Plus size={15} />{t('Add project')}</button>
+      {loadStarterTemplate && <button type="button" className="button" onClick={loadStarterTemplate}><Layers3 size={15} />{t('Load Starter Template')}</button>}
+    </div>
   </EmptyState></section>
   return <div className="kanban">
     {lanes.map(({ title, statuses }) => {

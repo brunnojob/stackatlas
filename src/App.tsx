@@ -473,7 +473,8 @@ function WorkspaceApp({ query }: { query: WorkspaceQuery | undefined }) {
           {ready && view === 'topology' && <>
             <Topology {...screenProps} mode={canvasFocus ? 'graph' : graphMode} setMode={changeMode} create={create}
               duplicateProject={handleDuplicateProject} duplicateDisabled={busy}
-              focus={canvasFocus} selectedId={selection?.existing ? selection.resource.id : canvasFocus?.id} />
+              focus={canvasFocus} selectedId={selection?.existing ? selection.resource.id : canvasFocus?.id}
+              loadStarterTemplate={() => setShowTemplates(true)} />
             <TopologyStats resources={resources} today={today} />
             <WorkspaceOverview {...screenProps} />
           </>}
@@ -483,7 +484,8 @@ function WorkspaceApp({ query }: { query: WorkspaceQuery | undefined }) {
             filterExpiring={expiringRenewalsOnly} clearExpiringFilter={() => setExpiringRenewalsOnly(false)} />}
           {ready && view === 'projects' && <ExecutionQueue resources={resources} today={today} now={now} create={() => create('project')}
             focusCanvas={focusCanvas} logContext={setQuickLog} copyHandoff={copyHandoff}
-            duplicateProject={handleDuplicateProject} duplicateDisabled={busy} focus={viewFocus?.view === 'projects' ? viewFocus : null} />}
+            duplicateProject={handleDuplicateProject} duplicateDisabled={busy} focus={viewFocus?.view === 'projects' ? viewFocus : null}
+            loadStarterTemplate={() => setShowTemplates(true)} />}
           {ready && view === 'databases' && <DatabaseMap {...screenProps} create={create} />}
         </main>
       </div>
