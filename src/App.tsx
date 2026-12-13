@@ -306,18 +306,10 @@ function WorkspaceApp({ query }: { query: WorkspaceQuery | undefined }) {
     setBusy(true)
     try {
       const imported = await readBackupFile(new File([JSON.stringify(decrypting.backup)], decrypting.fileName, { type: 'application/json' }), decryptPassphrase)
-      const current = await readWorkspace()
-      if (current?.resources.length) {
-        setDecrypting(null)
-        setDecryptPassphrase('')
-        setDecryptError(null)
-        setConfirmation({ title: 'Import this backup?', detail: 'This backup will replace your saved workspace with {count} resources in {currency}.', label: 'Import JSON', replacement: imported, message: 'Workspace imported' })
-      } else {
-        await replace(imported, 'Workspace imported')
-        setDecrypting(null)
-        setDecryptPassphrase('')
-        setDecryptError(null)
-      }
+      await replace(imported, 'Workspace imported', () => setConfirmation({ title: 'Import this backup?', detail: 'This backup will replace your saved workspace with {count} resources in {currency}.', label: 'Import JSON', replacement: imported, message: 'Workspace imported' }))
+      setDecrypting(null)
+      setDecryptPassphrase('')
+      setDecryptError(null)
     } catch (error) {
       if (error instanceof Error && (error.message === 'A passphrase is required.' || error.message === 'The passphrase is incorrect or the backup is corrupted.' || error.message === 'The encrypted backup is invalid.')) {
         setDecryptError(error.message as Message)
