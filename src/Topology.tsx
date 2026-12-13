@@ -8,7 +8,7 @@ import { usePreferences } from './preferences'
 import { demoText } from './demo'
 import { downloadBlob } from './files'
 import { canExportPng, defaultExportPadding, makeTopologyPng, makeTopologySvg, maxExportPadding, type PngScale } from './topologyExport'
-import { SNAP_GRID_SIZE, autoLayout, positionsEqual, snapPosition, type LayoutDirection, type PositionMap } from './layout'
+import { SNAP_GRID_SIZE, autoLayout, positionsEqual, snapPosition, withPositions, type LayoutDirection, type PositionMap } from './layout'
 import { HISTORY_LIMIT, canRedo, canUndo, commitHistory, pushHistory, redoHistory, replaceHistoryPresent, undoHistory, type HistoryState } from './history'
 
 export type GraphMode = 'graph' | 'list'
@@ -180,9 +180,8 @@ export function Topology({ resources, today, mode, setMode, inspect, create, dup
   }, [])
   const selectedNodes = useMemo(() => {
     const duplicate = { run: duplicateProject, disabled: duplicateDisabled }
-    return nodes.map((node) => ({
+    return withPositions(nodes, positions).map((node) => ({
       ...node,
-      position: positions[node.id] ?? node.position,
       selected: node.id === selectedId,
       data: node.data.resource.kind === 'project' ? { ...node.data, duplicate } : node.data,
     }))

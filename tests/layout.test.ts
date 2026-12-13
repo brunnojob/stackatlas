@@ -7,6 +7,7 @@ import {
   snapPosition,
   snapPositions,
   snapToGridValue,
+  withPositions,
 } from '../src/layout'
 import {
   canRedo,
@@ -108,6 +109,54 @@ test('snap-to-grid rounds positions to the grid', () => {
   assert.deepEqual(snapPosition({ x: 13, y: 27 }), { x: 20, y: 20 })
   assert.deepEqual(snapPositions({ a: { x: 31, y: 49 } }), { a: { x: 40, y: 40 } })
   assert.deepEqual(snapPosition({ x: 13, y: 27 }, 10), { x: 10, y: 30 })
+})
+
+test('withPositions overlays saved positions, falls back to node positions, and ignores unknown ids', () => {
+  const canvasNodes = [
+    { id: 'a', position: { x: 0, y: 0 } },
+    { id: 'b', position: { x: 240, y: 0 } },
+    { id: 'c', position: { x: 480, y: 0 } },
+  ]
+  const positioned = withPositions(canvasNodes, { b: { x: 10, y: 20 }, ghost: { x: 99, y: 99 } })
+  assert.deepEqual(positioned.map((node) => node.position), [
+    { x: 0, y: 0 },
+    { x: 10, y: 20 },
+    { x: 480, y: 0 },
+  ])
+  // Inputs are not mutated and untouched nodes keep their identity.
+  assert.deepEqual(canvasNodes[1].position, { x: 240, y: 0 })
+  assert.equal(positioned[0], canvasNodes[0])
+  assert.equal(positioned[2], canvasNodes[2])
+})
+
+test('layout and undo survive switching away from the canvas and back', () => {
+  // The canvas builds fresh default nodes on every mount; the parent-held
+  // history is what carries positions and undo across the switch.
+  const canvasNodes = [
+    { id: 'a', position: { x: 0, y: 0 } },
+    { id: 'b', position: { x: 240, y: 0 } },
+    { id: 'c', position: { x: 480, y: 0 } },
+  ]
+  let history = createHistory<PositionMap>({})
+  // TB differs from the default row positions, so a fallback could not pass.
+  history = pushHistory(history, autoLayout(canvasNodes, chain, { direction: 'TB' }), 50, positionsEqual)
+
+  // Execution Queue opens (canvas unmounts), then Topology Canvas returns
+  // (canvas remounts and re-applies the parent-held present).
+  const restored = withPositions(canvasNodes, history.present)
+  assert.deepEqual(restored.map((node) => node.position), [
+    { x: 0, y: 0 },
+    { x: 0, y: 132 },
+    { x: 0, y: 264 },
+  ])
+  assert.ok(canUndo(history), 'Undo stays enabled after returning to the canvas')
+
+  history = undoHistory(history)
+  assert.deepEqual(withPositions(canvasNodes, history.present).map((node) => node.position), [
+    { x: 0, y: 0 },
+    { x: 240, y: 0 },
+    { x: 480, y: 0 },
+  ])
 })
 
 test('positionsEqual compares maps by value', () => {

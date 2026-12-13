@@ -58,6 +58,23 @@ export function positionsEqual(a: PositionMap, b: PositionMap): boolean {
 }
 
 /**
+ * Overlay saved canvas positions on nodes, keeping each node's own
+ * position when no saved position exists. Unknown ids in the map are
+ * ignored, so a remounted canvas (after a view switch) reproduces the
+ * positions that were current when it unmounted — the same positioned
+ * nodes feed both the canvas and the SVG/PNG export.
+ */
+export function withPositions<T extends { id: string; position: Position }>(
+  nodes: readonly T[],
+  positions: PositionMap,
+): T[] {
+  return nodes.map((node) => {
+    const position = positions[node.id]
+    return position ? { ...node, position } : node
+  })
+}
+
+/**
  * Hierarchical (longest-path layering) auto-layout.
  *
  * Each node is placed on the layer given by the longest path from a root.

@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { canExportPng, defaultExportPadding, exportPadding, makeTopologySvg, maxExportPadding, type ExportNode } from '../src/topologyExport'
+import { autoLayout, withPositions } from '../src/layout'
 
 const palette = {
   canvas: '#abcdef', surface: '#111111', border: '#222222', text: '#333333', muted: '#444444',
@@ -60,6 +61,23 @@ test('backward edges expand the fitted bounds instead of clipping the route', ()
   assert.ok(result)
   assert.equal(result.width, 495)
   assert.equal(result.height, 100)
+})
+
+test('export built from current canvas positions uses the auto-layout coordinates, not defaults', () => {
+  const canvasNodes = [
+    { id: 'a', position: { x: 0, y: 0 } },
+    { id: 'b', position: { x: 240, y: 0 } },
+    { id: 'c', position: { x: 480, y: 0 } },
+  ]
+  const edges = [{ source: 'a', target: 'b' }, { source: 'b', target: 'c' }]
+  const current = autoLayout(canvasNodes, edges, { direction: 'TB' })
+  // Mirrors Topology.tsx: exportImage maps the positioned (selected) nodes.
+  const positioned = withPositions(canvasNodes, current)
+  const result = makeTopologySvg(positioned.map((entry) => node(entry.id, entry.position.x, entry.position.y)), edges, palette, { padding: 0 })
+  assert.ok(result)
+  // Tall TB stack fits height 264+80; the default row would be 80 tall.
+  assert.equal(result.height, 264 + 80)
+  assert.match(result.svg, /translate\(0 264\)/)
 })
 
 test('PNG export limits account for the chosen 2x or 3x scale', () => {
