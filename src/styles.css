@@ -186,6 +186,15 @@ h1, h2, h3, p { margin: 0; }
 .add-options button:hover { background: var(--hover); }
 .add-options [data-kind] { --tint: color-mix(in srgb, var(--tone) 13%, var(--surface)); --tone-border: color-mix(in srgb, var(--tone) 30%, var(--border)); }
 .kind-icon { width: 29px; height: 29px; }
+.export-menu { position: relative; z-index: 6; }
+.export-menu summary { list-style: none; }
+.export-menu summary::-webkit-details-marker { display: none; }
+.export-options { position: absolute; top: calc(100% + 7px); right: 0; width: 241px; display: grid; gap: 9px; border: 1px solid var(--strong-border); border-radius: 8px; padding: 11px; background: var(--surface-raised); box-shadow: 0 12px 25px var(--shadow); }
+.export-field { display: flex; align-items: center; justify-content: space-between; gap: 9px; color: var(--secondary); font-size: 12px; font-weight: 610; }
+.export-field input, .export-field select { min-height: 31px; border: 1px solid var(--strong-border); border-radius: 5px; color: var(--text); background: var(--input); padding: 4px 7px; font: 12px var(--mono); }
+.export-field input { width: 73px; }
+.export-buttons { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; padding-top: 2px; }
+.export-buttons .button { min-width: 0; padding-inline: 7px; font-size: 11px; }
 
 .panel { border: 1px solid var(--border); border-radius: 9px; background: var(--surface); min-width: 0; }
 .stats-grid { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 13px; }
