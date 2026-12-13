@@ -46,6 +46,14 @@ test('service endpoint URLs are validated and optional in stored resources', () 
   assert.ok(resourceSchema.safeParse(withoutUrl).success)
 })
 
+test('a backup with an ordinary new service can be imported', () => {
+  const newService = { kind: 'service', id: 'new-svc', name: 'New Service', notes: '', serviceType: 'API', environment: 'Prod', status: 'Healthy', subscriptionIds: [] }
+  const backup = {
+    format: 'stackatlas', version: 1, exportedAt: new Date().toISOString(), currency: 'USD', resources: [newService],
+  }
+  assert.ok(exportSchema.safeParse(backup).success)
+})
+
 test('a backup import cannot restore a service endpoint that carries credentials', () => {
   const backup = {
     format: 'stackatlas', version: 1, exportedAt: new Date().toISOString(),

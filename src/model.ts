@@ -190,7 +190,7 @@ export function makeResource(kind: ResourceKind, today: string): Resource {
     case 'domain': return { ...common, kind, registrar: '', expiresOn: today, autoRenew: false, annualCost: 0, projectId: null }
     case 'project': return { ...common, kind, status: 'In progress', stack: '', repository: '', nextSteps: '', databaseIds: [], subscriptionIds: [] }
     case 'database': return { ...common, kind, engine: 'PostgreSQL', environment: 'Prod', status: 'Healthy', subscriptionIds: [] }
-    case 'service': return { ...common, kind, serviceType: 'Worker', environment: 'Staging', status: 'Healthy', subscriptionIds: [], url: '' }
+    case 'service': return { ...common, kind, serviceType: 'Worker', environment: 'Staging', status: 'Healthy', subscriptionIds: [] }
     case 'subscription': return { ...common, kind, provider: '', cycle: 'Monthly', amount: 0, billsOn: today }
   }
 }
