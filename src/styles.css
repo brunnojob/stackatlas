@@ -195,6 +195,7 @@ h1, h2, h3, p { margin: 0; }
 .export-field input { width: 73px; }
 .export-buttons { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; padding-top: 2px; }
 .export-buttons .button { min-width: 0; padding-inline: 7px; font-size: 11px; }
+.export-buttons .export-wide { grid-column: 1 / -1; }
 
 .panel { border: 1px solid var(--border); border-radius: 9px; background: var(--surface); min-width: 0; }
 .stats-grid { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 13px; }
@@ -227,6 +228,7 @@ h1, h2, h3, p { margin: 0; }
 .topology-header { padding-left: 15px; flex-wrap: wrap; }
 .topology-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
 .topology-export-error { padding: 8px 14px; color: var(--warning); font-size: 12px; }
+.topology-export-notice { padding: 8px 14px; color: var(--muted); font-size: 12px; }
 .segmented { display: flex; align-items: center; gap: 2px; border: 1px solid var(--subtle-border); border-radius: 6px; background: var(--surface-raised); padding: 2px; }
 .segmented button { display: flex; align-items: center; gap: 5px; min-height: 25px; padding: 2px 7px; border: 1px solid transparent; border-radius: 4px; color: var(--muted); font-size: 11px; font-weight: 620; }
 .segmented button[aria-pressed="true"] { background: var(--surface-raised); color: var(--text); border-color: var(--border); }
