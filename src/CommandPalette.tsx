@@ -4,6 +4,7 @@ import { byRecentActivity, kindLabels, type Project, type Resource } from './mod
 import { displayChoice } from './i18n'
 import { usePreferences } from './preferences'
 import { CloseButton, KindIcon, Modal } from './ui'
+import { rankItems, resolvePaletteKey } from './commandPaletteLogic'
 
 export type CommandAction = 'new-project' | 'export-json' | 'toggle-theme' | 'filter-expiring'
 
@@ -39,32 +40,6 @@ type TopologyItem = {
 }
 
 type PaletteItem = ActionItem | QueueItem | TopologyItem
-
-function fuzzyScore(value: string, query: string) {
-  const text = value.toLocaleLowerCase()
-  const direct = text.indexOf(query)
-  if (direct >= 0) return direct
-
-  let cursor = 0
-  let gaps = 0
-  for (const char of query) {
-    const found = text.indexOf(char, cursor)
-    if (found < 0) return null
-    gaps += found - cursor
-    cursor = found + 1
-  }
-  return 100 + gaps
-}
-
-function bestScore(item: PaletteItem, query: string) {
-  const fields = [item.name, item.type, item.domain, ...item.keywords]
-  let best: number | null = null
-  for (const field of fields) {
-    const score = fuzzyScore(field, query)
-    if (score !== null && (best === null || score < best)) best = score
-  }
-  return best
-}
 
 function ItemIcon({ item }: { item: PaletteItem }) {
   if ('action' in item) {
@@ -212,18 +187,7 @@ export default function CommandPalette({ resources, onClose, onSelectQueue, onSe
     return [...actionItems, ...queueItems, ...topologyItems]
   }, [actionItems, resources, t])
 
-  const filtered = useMemo(() => {
-    const normalized = query.trim().toLocaleLowerCase()
-    if (!normalized) return items
-    const matches: { item: PaletteItem; score: number; order: number }[] = []
-    items.forEach((item, order) => {
-      const score = bestScore(item, normalized)
-      if (score !== null) matches.push({ item, score, order })
-    })
-    return matches
-      .sort((a, b) => a.score - b.score || a.order - b.order)
-      .map(({ item }) => item)
-  }, [items, query])
+  const filtered = useMemo(() => rankItems(items, query), [items, query])
 
   const clampedIndex = filtered.length > 0 ? Math.min(activeIndex, filtered.length - 1) : 0
 
@@ -244,25 +208,16 @@ export default function CommandPalette({ resources, onClose, onSelectQueue, onSe
   }
 
   function handleKeyDown(event: KeyboardEvent<HTMLInputElement>) {
-    if (event.nativeEvent.isComposing) return
-    if (event.key === 'Escape') {
-      event.preventDefault()
-      onClose()
-      return
-    }
-    if (!filtered.length) return
-    if (event.key === 'ArrowDown') {
-      event.preventDefault()
-      setActiveIndex((clampedIndex + 1) % filtered.length)
-    } else if (event.key === 'ArrowUp') {
-      event.preventDefault()
-      setActiveIndex((clampedIndex - 1 + filtered.length) % filtered.length)
-    } else if (event.key === 'Enter') {
-      const selected = filtered[clampedIndex]
-      if (!selected) return
-      event.preventDefault()
-      handleSelect(selected)
-    }
+    const action = resolvePaletteKey(event.key, {
+      isComposing: event.nativeEvent.isComposing,
+      items: filtered,
+      activeIndex: clampedIndex,
+    })
+    if (!action) return
+    event.preventDefault()
+    if (action.type === 'close') onClose()
+    else if (action.type === 'move') setActiveIndex(action.index)
+    else handleSelect(action.item)
   }
 
   const activeItem = filtered[clampedIndex]
