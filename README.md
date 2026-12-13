@@ -37,10 +37,19 @@ Use Node.js 22.12 or later. The CLI opens `http://localhost:4173` and uses the n
 <details>
 <summary>CLI options</summary>
 
-Use `--port` to set the starting port and `--no-open` to skip opening your browser.
+Use `--port` to set the starting port and `--no-open` to skip opening your browser. The `PORT` environment variable sets the same starting port when `--port` is not given; `--port` takes precedence over `PORT`, and both take precedence over the default port `4173`. If the starting port is busy, the CLI uses the next free loopback port.
 
 ```sh
 npx stackatlas --port 4300 --no-open
+PORT=4300 npx stackatlas --no-open
+```
+
+Run `doctor` to check your environment before starting the server. It prints the Node.js version (StackAtlas requires Node.js 22.12 or later), the local storage location, and whether the configured port is free or in use. Local storage is your browser's IndexedDB database `stackatlas` for the `http://localhost:<port>` origin — there is no server-side data file, so reuse the same port or export and import a backup to move a workspace between ports.
+
+```sh
+npx stackatlas doctor
+npx stackatlas doctor --port 4300
+PORT=4300 npx stackatlas doctor
 ```
 
 </details>
@@ -57,20 +66,26 @@ Use **Duplicate** on a project card or its Topology Canvas node to reuse its con
 
 ### Quick Search Command Palette
 
-Press `Cmd+K` on macOS or `Ctrl+K` on Windows and Linux, or select **Search**. Filter by name, resource type, or domain. Use the arrow keys and `Enter` to focus a project in the Execution Queue or center a node and open its inspector in the Topology Canvas.
+Press `Cmd+K` on macOS or `Ctrl+K` on Windows and Linux, or select **Search**. Fuzzy search projects, domains, databases, services, subscriptions, and queued tasks by name, type, or domain. Quick actions create a project, export a JSON backup, toggle the theme, or filter renewals expiring within 14 days. Use the arrow keys and `Enter` to run an action or focus a project in the Execution Queue or center a node and open its inspector in the Topology Canvas.
+
+### Import infrastructure locally
+
+Choose **Import infrastructure** and select a Docker Compose YAML file or a Terraform v4 `.tfstate` file (up to 1 MiB and 100 imported resources). Review the generated project and linked resources, choose an environment, then confirm **Add to workspace**. Import appends records without replacing existing entries; cancel makes no changes. Imported statuses start as paused because this does not monitor the resources.
+
+The importer reads declarations locally and does not run Compose or Terraform, resolve YAML aliases or includes, or save the source file, image names, environment variables, provider settings, outputs, or instance attributes. Keep original state files private: they may contain credentials, and declaration names are visible in the preview and in workspace exports. Terraform imports a subset of common AWS, Google Cloud and Azure databases, caches, functions and services. Edges connect the project to its generated resources; service-to-service dependencies and Terraform instance-level relationships are not imported.
 
 ### Localized Starter Workspace Templates
 
-Open **Workspace templates** and select **Indie SaaS**, **Self-Hosted Homelab**, or **Multi-Env App**. Each preset adds a project with a next step and linked infrastructure in one click. Templates are available in English and Brazilian Portuguese and add records alongside your existing workspace data in IndexedDB. The example costs are illustrative.
+Open **Load Starter Template** (or **Workspace templates**) and select **Indie SaaS** (Next.js + Postgres + Vercel), **Self-Hosted Homelab**, **Multi-Env App** (linked staging and production resources), **Self-Hosted Docker Stack**, or **IoT / Embedded Pipeline**. Each preset adds a project with a next step and linked infrastructure in one click. Templates are available in English and Brazilian Portuguese and add records alongside your existing workspace data in IndexedDB. The example costs are illustrative.
 
-Your workspace starts empty. Use **Add project** to add your own data, **Workspace templates** to add a starter stack, or **Load Demo Stack** to explore three sample projects and their linked resources. Loading the demo asks for confirmation if the workspace already contains resources. **Reset** clears the workspace, and it stays empty on reload.
+Your workspace starts empty. Use **Add project** to add your own data, **Load Starter Template** to add a curated starter stack, or **Load Demo Stack** to explore three sample projects and their linked resources. The starter selector appears when the workspace or canvas is empty. Loading the demo asks for confirmation if the workspace already contains resources. **Reset** clears the workspace, and it stays empty on reload.
 
 <details>
 <summary>Topology, renewals, and preferences</summary>
 
 The **Topology Canvas** shows the connections between projects and their dependencies. The **Database Map** shows which projects depend on each instance. **Domains & Subscriptions** tracks recurring costs, renewal dates, browser reminders, and calendar exports.
 
-In **Topology Canvas**, choose **Export SVG** for a vector image or **Export PNG** for a 2× raster image. Both use the current theme and include the whole graph, regardless of pan or zoom. Export runs offline and includes node labels, visible summaries, and links, not private notes. Very large graphs can still be exported as SVG.
+In **Topology Canvas**, open **Export** and choose **Export SVG** for a vector image or **Export PNG** for a 2× or 3× raster image. Set the padding and optionally use a transparent background. Choose a Mermaid direction (`flowchart LR` or `graph TD`) and select **Copy Mermaid** to copy the whole graph as a fenced Mermaid diagram for a README; it includes resource names and links, grouped by kind. Exports use the current theme and include the whole graph, regardless of pan or zoom. Export runs offline and includes node labels, visible summaries, and links, not private notes. Very large graphs can still be exported as SVG.
 
 Use **Pause reminders** or **Resume reminders** under **Browser reminders** after granting notification permission. The choice is saved in this browser without changing site permissions or calendar exports.
 

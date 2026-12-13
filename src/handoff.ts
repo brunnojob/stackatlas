@@ -124,11 +124,36 @@ export function formatProjectMarkdown(
   const subscriptions = links.filter((r) => r.kind === 'subscription')
 
   // Each toggle filters only its own slice, independently of the others:
-  // domains, paused (non-Healthy) services, and the cost section. The
+  // domains, paused services, and the cost section. The paused toggle hides
+  // only services marked Paused; Critical (and Healthy) services stay. The
   // database summary is not a service, so the paused toggle leaves it alone.
   const visibleDomains = showDomains ? domains : []
-  const visibleServices = services.filter((s) => showPaused || s.status === 'Healthy')
+  const visibleServices = services.filter((s) => showPaused || s.status !== 'Paused')
   const visibleDatabases = databases
+
+  // Hosting information, when present, comes from linked subscriptions
+  // (the provider/name that hosts the project, as used by the presets) or
+  // from a hosting value carried on the project itself. The repository URL
+  // is reported separately below and is never presented as hosting.
+  const hostingValues: string[] = []
+  const pushHosting = (value: string | undefined) => {
+    const text = value?.trim()
+    if (text && !hostingValues.includes(text)) hostingValues.push(text)
+  }
+  const projectHosting = (project as Project & { hosting?: unknown }).hosting
+  if (typeof projectHosting === 'string') pushHosting(displayChoice(projectHosting, tr))
+  const hostingSubscriptionIds = new Set<string>(subscriptions.map((s) => s.id))
+  for (const resource of [...databases, ...services]) {
+    for (const id of resource.subscriptionIds ?? []) hostingSubscriptionIds.add(id)
+  }
+  for (const id of hostingSubscriptionIds) {
+    const found = resources.find((r) => r.id === id)
+    if (!found || found.kind !== 'subscription') continue
+    const provider = displayChoice(found.provider ?? '', tr).trim()
+    const name = displayChoice(found.name ?? '', tr).trim()
+    pushHosting(provider && name && provider !== name ? `${provider} (${name})` : provider || name)
+  }
+  const hosting = hostingValues.join(', ')
 
   const databaseValue = visibleDatabases.length
     ? visibleDatabases.map((d) => {
@@ -140,7 +165,9 @@ export function formatProjectMarkdown(
   const rows: [string, string][] = [
     [tr('Status'), status],
     [tr('Stack'), project.stack || tr('Not recorded')],
-    [tr('Hosting'), project.repository || tr('Not specified')],
+    // Show hosting only when there is hosting information to report.
+    ...(hosting ? [[tr('Hosting'), hosting] as [string, string]] : []),
+    [tr('Repository'), project.repository || tr('Not specified')],
     [tr('Database'), databaseValue],
     [tr('Last updated'), timestamp ? `${timestamp} (UTC)` : tr('Not recorded')],
     [tr('Next step'), next || tr('Not recorded')],
