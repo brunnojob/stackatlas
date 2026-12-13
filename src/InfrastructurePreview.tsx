@@ -8,7 +8,7 @@ import { CloseButton, KindIcon, Modal } from './ui'
 const errorMessages: Record<InfrastructureErrorCode, Message> = {
   'file-size': 'Choose an infrastructure file under 1 MiB.',
   syntax: 'The infrastructure file could not be parsed.',
-  format: 'Choose a Terraform v4 state (.tfstate) or Docker Compose YAML file.',
+  format: 'Choose a Terraform v4 state (.tfstate), Docker Compose YAML, package.json or .env.example file.',
   empty: 'No supported resources were found.',
   'node-limit': 'Import at most 100 resources at a time.',
 }
@@ -24,7 +24,7 @@ export function InfrastructurePreview({ preview, busy, close, add }: {
   add: (resources: Resource[]) => void
 }) {
   const { t } = usePreferences()
-  const [projectName, setProjectName] = useState(preview.stack === 'Terraform' ? t('Terraform project') : t('Compose project'))
+  const [projectName, setProjectName] = useState(preview.projectName ?? (preview.stack === 'Terraform' ? t('Terraform project') : preview.stack === 'Docker Compose' ? t('Compose project') : t('Imported project')))
   const [environment, setEnvironment] = useState<Service['environment']>('Local')
   const cleanName = projectName.trim()
   return <Modal close={close} labelledBy="infrastructure-preview-heading">

@@ -290,7 +290,11 @@ function WorkspaceApp({ query }: { query: WorkspaceQuery | undefined }) {
   async function importInfrastructure(event: ChangeEvent<HTMLInputElement>) {
     const file = event.target.files?.[0]
     event.target.value = ''
-    if (!file || busy || !ready) return
+    if (file) await importInfrastructureFile(file)
+  }
+
+  async function importInfrastructureFile(file: File) {
+    if (busy || !ready) return
 
     setBusy(true)
     try {
@@ -433,11 +437,11 @@ function WorkspaceApp({ query }: { query: WorkspaceQuery | undefined }) {
             <button className="button" type="button" disabled={!ready || busy} onClick={() => input.current?.click()}><ArrowUpToLine size={15} />{t('Import JSON')}</button>
             <input ref={input} className="hidden" type="file" accept=".json,application/json" aria-label={t('Choose JSON backup')} onChange={(event) => void importFile(event)} />
             <button className="button" type="button" disabled={!ready || busy} onClick={() => infrastructureInput.current?.click()}><ArrowUpToLine size={15} />{t('Import infrastructure')}</button>
-            <input ref={infrastructureInput} className="hidden" type="file" accept=".tfstate,.yaml,.yml" aria-label={t('Choose infrastructure file')} onChange={(event) => void importInfrastructure(event)} />
+            <input ref={infrastructureInput} className="hidden" type="file" accept=".tfstate,.yaml,.yml,.json,.example" aria-label={t('Choose infrastructure file')} onChange={(event) => void importInfrastructure(event)} />
             <button className="button reset-button" type="button" disabled={!ready || busy} onClick={() => setConfirmation({ title: 'Reset the workspace?', detail: 'This clears all resources and reminder history in this browser. Export JSON first to keep a backup.', label: 'Reset workspace', replacement: { resources: [] }, message: 'Workspace reset', destructive: true })}><RotateCcw size={14} />{t('Reset')}</button>
           </div>
         </header>
-        <main id="main-content" className="main-content" tabIndex={-1}>
+        <main id="main-content" className="main-content" tabIndex={-1} onDragOver={(event) => event.preventDefault()} onDrop={(event) => { event.preventDefault(); const file = event.dataTransfer.files?.[0]; if (file) void importInfrastructureFile(file) }}>
           <header className="page-header">
             <div>
               <h1>{t(active.title)}</h1>

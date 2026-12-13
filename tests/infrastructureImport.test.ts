@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { infrastructureFileLimit, makeInfrastructureResources, parseCompose, parseTerraformState, readInfrastructureFile } from '../src/infrastructureImport'
+import { infrastructureFileLimit, makeInfrastructureResources, parseCompose, parseEnvExample, parsePackageJson, parseTerraformState, readInfrastructureFile } from '../src/infrastructureImport'
 import { exportSchema } from '../src/model'
 
 const redact = 'SHOULD_NOT_APPEAR'
@@ -91,4 +91,59 @@ test('Terraform deduplicates within one module without merging names across modu
   assert.deepEqual(project.databaseIds, databases.map(({ id }) => id))
   assert.equal(new Set(project.databaseIds).size, 3)
   assert.ok(!JSON.stringify([project, ...databases]).includes('module.'))
+})
+
+test('package.json detection maps frameworks to the stack and SDKs to linked resources', () => {
+  const detected = parsePackageJson(JSON.stringify({
+    name: '@acme/shop-web',
+    scripts: { postinstall: redact },
+    dependencies: {
+      next: '15.0.0', react: '19.0.0', '@prisma/client': '6.0.0', stripe: '17.0.0',
+      ioredis: '5.0.0', bullmq: '5.0.0', 'left-pad': '1.0.0',
+    },
+    devDependencies: { prisma: '6.0.0', typescript: '5.0.0' },
+  }))
+  assert.equal(detected.projectName, 'shop-web')
+  assert.equal(detected.stack, 'Next.js + React + TypeScript')
+  assert.deepEqual(detected.nodes, [
+    { kind: 'database', name: 'Prisma', engine: 'Other' },
+    { kind: 'service', name: 'Stripe', serviceType: 'API' },
+    { kind: 'service', name: 'Redis', serviceType: 'Cache' },
+    { kind: 'service', name: 'BullMQ', serviceType: 'Worker' },
+  ])
+  const resources = makeInfrastructureResources(detected.nodes, detected.projectName!, detected.stack, 'Local')
+  assert.ok(exportSchema.safeParse({ format: 'stackatlas', version: 1, exportedAt: new Date().toISOString(), resources }).success)
+  assert.ok(!JSON.stringify(resources).includes(redact))
+  assert.throws(() => parsePackageJson('{'), { code: 'syntax' })
+  assert.throws(() => parsePackageJson('{"dependencies":{"left-pad":"1.0.0"}}'), { code: 'empty' })
+})
+
+test('.env.example detection reads key names only and never values', () => {
+  const detected = parseEnvExample([
+    '# copy to .env',
+    `DATABASE_URL=postgres://user:${redact}@db.example/app`,
+    `STRIPE_SECRET_KEY=${redact}`,
+    'NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY=pk_test_example',
+    'REDIS_URL=redis://localhost:6379',
+    'UNRELATED_FLAG=true',
+    'not a key line',
+  ].join('\n'))
+  assert.deepEqual(detected.nodes, [
+    { kind: 'database', name: 'PostgreSQL', engine: 'PostgreSQL' },
+    { kind: 'service', name: 'Stripe', serviceType: 'API' },
+    { kind: 'service', name: 'Clerk', serviceType: 'API' },
+    { kind: 'service', name: 'Redis', serviceType: 'Cache' },
+  ])
+  assert.ok(!JSON.stringify(detected).includes(redact))
+  assert.throws(() => parseEnvExample('FOO=bar\n'), { code: 'empty' })
+})
+
+test('readInfrastructureFile routes package.json and .env.example by name', async () => {
+  const pkg = new File(['{"name":"api","dependencies":{"express":"4.0.0","pg":"8.0.0"}}'], 'package.json')
+  const fromPkg = await readInfrastructureFile(pkg)
+  assert.equal(fromPkg.stack, 'Express')
+  assert.equal(fromPkg.projectName, 'api')
+  const env = new File(['OPENAI_API_KEY=\n'], '.env.example')
+  assert.deepEqual((await readInfrastructureFile(env)).nodes, [{ kind: 'service', name: 'OpenAI', serviceType: 'API' }])
+  await assert.rejects(readInfrastructureFile(new File(['{}'], 'other.json')), { code: 'format' })
 })
