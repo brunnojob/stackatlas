@@ -148,6 +148,7 @@ function WorkspaceApp({ query }: { query: WorkspaceQuery | undefined }) {
       if (event.defaultPrevented || event.isComposing || event.altKey || event.shiftKey) return
       if (!(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== 'k') return
       if (event.target instanceof Element && event.target.closest('form, [contenteditable="true"]')) return
+      if (document.querySelector('dialog[open]')) return
       event.preventDefault()
       if (!event.repeat) setCommandPaletteOpen((open) => !open)
     }
@@ -285,7 +286,8 @@ function WorkspaceApp({ query }: { query: WorkspaceQuery | undefined }) {
 
     try {
       const imported = await readBackup(file)
-      if (resources.length) {
+      const current = await readWorkspace()
+      if (current?.resources.length) {
         setConfirmation({ title: 'Import this backup?', detail: 'This backup will replace your saved workspace with {count} resources in {currency}.', label: 'Import JSON', replacement: imported, message: 'Workspace imported' })
       } else {
         await replace(imported, 'Workspace imported')
@@ -306,10 +308,18 @@ function WorkspaceApp({ query }: { query: WorkspaceQuery | undefined }) {
     setBusy(true)
     try {
       const imported = await readBackupFile(new File([JSON.stringify(decrypting.backup)], decrypting.fileName, { type: 'application/json' }), decryptPassphrase)
-      await replace(imported, 'Workspace imported', () => setConfirmation({ title: 'Import this backup?', detail: 'This backup will replace your saved workspace with {count} resources in {currency}.', label: 'Import JSON', replacement: imported, message: 'Workspace imported' }))
-      setDecrypting(null)
-      setDecryptPassphrase('')
-      setDecryptError(null)
+      const current = await readWorkspace()
+      if (current?.resources.length) {
+        await replace(imported, 'Workspace imported', () => setConfirmation({ title: 'Import this backup?', detail: 'This backup will replace your saved workspace with {count} resources in {currency}.', label: 'Import JSON', replacement: imported, message: 'Workspace imported' }))
+        setDecrypting(null)
+        setDecryptPassphrase('')
+        setDecryptError(null)
+      } else {
+        await replace(imported, 'Workspace imported')
+        setDecrypting(null)
+        setDecryptPassphrase('')
+        setDecryptError(null)
+      }
     } catch (error) {
       if (error instanceof Error && (error.message === 'A passphrase is required.' || error.message === 'The passphrase is incorrect or the backup is corrupted.' || error.message === 'The encrypted backup is invalid.')) {
         setDecryptError(error.message as Message)
