@@ -1,4 +1,4 @@
-import type { Resource } from './model'
+import { endpointUrl, type Resource } from './model'
 
 export type EndpointState = 'online' | 'unreachable' | 'cors'
 export type EndpointResult = { state: EndpointState; latencyMs: number }
@@ -11,13 +11,7 @@ function now() {
 }
 
 export function httpsUrl(value: string | undefined | null) {
-  if (!value) return null
-  try {
-    const url = new URL(value)
-    return url.protocol === 'https:' ? url.href : null
-  } catch {
-    return null
-  }
+  return endpointUrl(value)?.href ?? null
 }
 
 export function resourceEndpoint(resource: Resource) {
@@ -28,7 +22,7 @@ export function resourceEndpoint(resource: Resource) {
 
 export async function checkEndpoint(value: string, { signal, timeoutMs = endpointTimeoutMs }: EndpointCheckOptions = {}): Promise<EndpointResult> {
   const url = httpsUrl(value)
-  if (!url) throw new Error('An HTTPS URL is required.')
+  if (!url) throw new Error('An HTTPS URL without credentials, query parameters, or a fragment is required.')
 
   const controller = new AbortController()
   const abort = () => controller.abort()

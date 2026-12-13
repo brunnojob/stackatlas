@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { checkEndpoint, httpsUrl, resourceEndpoint } from '../src/health'
-import { resourceSchema, type Resource } from '../src/model'
+import { exportSchema, resourceSchema, type Resource } from '../src/model'
 
 const originalFetch = globalThis.fetch
 
@@ -23,12 +23,50 @@ test('only HTTPS URLs are eligible for a status check', () => {
   assert.equal(resourceEndpoint({ ...service, url: 'http://api.example.com' } as Resource), null)
 })
 
+test('credentials, query parameters, and fragments are blocked before fetching', () => {
+  for (const url of [
+    'https://api.example.com/health?access_token=secret',
+    'https://api.example.com/health?token=secret#section',
+    'https://api.example.com/health#access_token=secret',
+    'https://user:pass@api.example.com/health',
+  ]) {
+    assert.equal(httpsUrl(url), null, url)
+    assert.equal(resourceEndpoint({ ...service, url } as Resource), null, url)
+  }
+})
+
 test('service endpoint URLs are validated and optional in stored resources', () => {
   assert.ok(resourceSchema.safeParse(service).success)
   assert.ok(resourceSchema.safeParse({ ...service, url: '' }).success)
   assert.ok(!resourceSchema.safeParse({ ...service, url: 'http://api.example.com' }).success)
+  assert.ok(!resourceSchema.safeParse({ ...service, url: 'https://api.example.com/health?access_token=secret' }).success)
+  assert.ok(!resourceSchema.safeParse({ ...service, url: 'https://user:pass@api.example.com/health' }).success)
+  assert.ok(!resourceSchema.safeParse({ ...service, url: 'https://api.example.com/health#access_token=secret' }).success)
   const { url: _url, ...withoutUrl } = service
   assert.ok(resourceSchema.safeParse(withoutUrl).success)
+})
+
+test('a backup import cannot restore a service endpoint that carries credentials', () => {
+  const backup = {
+    format: 'stackatlas', version: 1, exportedAt: new Date().toISOString(),
+    resources: [{ ...service, url: 'https://api.example.com/health?access_token=secret' }],
+  }
+  assert.ok(!exportSchema.safeParse(backup).success)
+  assert.ok(exportSchema.safeParse({ ...backup, resources: [service] }).success)
+})
+
+test('an unsafe endpoint is rejected without an outbound request', async () => {
+  const calls: unknown[] = []
+  const restore = stubFetch(async (input) => {
+    calls.push(input)
+    return new Response(null, { status: 200 })
+  })
+  try {
+    await assert.rejects(checkEndpoint('https://api.example.com/health?access_token=secret'))
+    assert.equal(calls.length, 0)
+  } finally {
+    restore()
+  }
 })
 
 test('an allowed response is online and reports elapsed milliseconds', async () => {
@@ -43,6 +81,7 @@ test('an allowed response is online and reports elapsed milliseconds', async () 
     assert.ok(result.latencyMs >= 0)
     assert.equal(calls.length, 1)
     assert.equal(calls[0].init?.mode, 'cors')
+    assert.equal(calls[0].init?.credentials, 'omit')
   } finally {
     restore()
   }

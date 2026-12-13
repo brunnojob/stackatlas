@@ -33,15 +33,18 @@ const repositorySchema = z.string().trim().max(500).refine((value) => {
   }
 }, 'Use an HTTP or HTTPS repository URL without credentials, query parameters, or a fragment.')
 
-const endpointSchema = z.string().trim().max(500).refine((value) => {
-  if (!value) return true
+/** Accept only credential-free HTTPS endpoints: no user info, query, or fragment. */
+export function endpointUrl(value: string | undefined | null) {
+  if (!value) return null
   try {
     const url = new URL(value)
-    return url.protocol === 'https:' && !url.username && !url.password && !url.search && !url.hash
+    return url.protocol === 'https:' && !url.username && !url.password && !url.search && !url.hash ? url : null
   } catch {
-    return false
+    return null
   }
-}, 'Use an HTTPS URL without credentials, query parameters, or a fragment.')
+}
+
+const endpointSchema = z.string().trim().max(500).refine((value) => !value || endpointUrl(value) !== null, 'Use an HTTPS URL without credentials, query parameters, or a fragment.')
 
 const domainSchema = z.strictObject({
   ...commonFields,
