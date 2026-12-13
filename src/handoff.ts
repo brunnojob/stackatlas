@@ -1,6 +1,6 @@
 import { demoText } from './demo'
 import type { Language, Translator } from './i18n'
-import { getStatus, projectLinks, type Project, type Resource } from './model'
+import { defaultCurrency, getStatus, projectLinks, type Currency, type Project, type Resource } from './model'
 
 function inline(value: string) {
   // Keep workspace text on one line and prevent it changing Markdown structure.
@@ -35,9 +35,45 @@ export function formatHandoff(project: Project, resources: Resource[], today: st
   return lines.join('\n')
 }
 
-export function formatProjectMarkdown(project: Project, resources: Resource[], today: string, language: Language, t: Translator, options?: { showCost?: boolean; showDomains?: boolean; showPaused?: boolean }) {
+export type ProjectMarkdownOptions = {
+  showCost?: boolean
+  showDomains?: boolean
+  showPaused?: boolean
+  currency?: Currency
+  money?: (amount: number) => string
+}
+
+export function formatProjectMarkdown(
+  project: Project,
+  resources: Resource[],
+  today: string,
+  language: Language,
+  t: Translator,
+  options?: ProjectMarkdownOptions | Currency,
+  currencyOrOptions?: Currency | ProjectMarkdownOptions,
+) {
+  // Accept the currency either inside the options object, as a trailing
+  // argument, or (for older callers) in place of the options object, so the
+  // workspace currency is never silently replaced with a hard-coded symbol.
+  const normalized: ProjectMarkdownOptions = {}
+  let currency: Currency | undefined
+  for (const arg of [options, currencyOrOptions]) {
+    if (typeof arg === 'string') currency = arg as Currency
+    else if (arg) {
+      Object.assign(normalized, arg)
+      if (arg.currency) currency = arg.currency
+    }
+  }
+  const locale = language === 'pt-BR' ? 'pt-BR' : 'en-US'
+  const money = normalized.money
+    ?? ((amount: number) => new Intl.NumberFormat(locale, { style: 'currency', currency: currency ?? defaultCurrency }).format(amount))
+
+  const showCost = normalized.showCost ?? true
+  const showDomains = normalized.showDomains ?? true
+  const showPaused = normalized.showPaused ?? true
+
   const field = (label: string, value: string) => `- **${label}:** ${inline(value)}`
-  const timestamp = project.updatedAt && new Intl.DateTimeFormat(language === 'pt-BR' ? 'pt-BR' : 'en-US', {
+  const timestamp = project.updatedAt && new Intl.DateTimeFormat(locale, {
     dateStyle: 'medium', timeStyle: 'short', timeZone: 'UTC',
   }).format(new Date(project.updatedAt))
   const next = demoText(project.id, project.nextSteps, t).trim()
@@ -47,64 +83,70 @@ export function formatProjectMarkdown(project: Project, resources: Resource[], t
   const domains = links.filter((r) => r.kind === 'domain')
   const services = links.filter((r) => r.kind === 'service')
   const databases = links.filter((r) => r.kind === 'database')
+  const subscriptions = links.filter((r) => r.kind === 'subscription')
 
-  const showCost = options?.showCost ?? true
-  const showDomains = options?.showDomains ?? true
-  const showPaused = options?.showPaused ?? true
+  // Each toggle filters only its own slice, independently of the others:
+  // domains, paused (non-Healthy) services/databases, and the cost section.
+  const visibleDomains = showDomains ? domains : []
+  const visibleServices = services.filter((s) => showPaused || s.status === 'Healthy')
+  const visibleDatabases = databases.filter((d) => showPaused || d.status === 'Healthy')
+
+  const databaseValue = visibleDatabases.length
+    ? visibleDatabases.map((d) => `${d.name} (${d.engine}, ${t(d.environment)})`).join(', ')
+    : t('No database')
+
+  const rows: [string, string][] = [
+    [t('Status'), status],
+    [t('Stack'), project.stack || t('Not recorded')],
+    [t('Hosting'), project.repository || t('Not specified')],
+    [t('Database'), databaseValue],
+    [t('Last updated'), timestamp ? `${timestamp} (UTC)` : t('Not recorded')],
+    [t('Next step'), next || t('Not recorded')],
+  ]
+  if (project.status === 'Paused' || project.status === 'Critical') {
+    rows.push([t('Blocker'), blocker || t('Not recorded')])
+  }
 
   const lines: string[] = []
   lines.push(`## ${inline(project.name)}`, '')
-  lines.push(field(t('Status'), status))
-  const updated = timestamp ? `${timestamp} (UTC)` : t('Not recorded')
-  lines.push(field(t('Last updated'), updated))
-  lines.push(field(t('Next step'), next || t('Not recorded')))
-
-  if (project.status === 'Paused' || project.status === 'Critical') {
-    const blockerText = blocker || t('Not recorded')
-    lines.push(field(t('Blocker'), blockerText))
-  }
-
-  lines.push('', `### ${t('Stack')}`, '')
-  lines.push(`\`${project.stack || t('Not recorded')}\``)
-
-  lines.push('', `### ${t('Hosting')}`, '')
-  const hosting = project.repository || t('Not specified')
-  lines.push(inline(hosting))
-
-  lines.push('', `### ${t('Database')}`, '')
-  if (databases.length > 0) {
-    const dbItems = databases.map((d) => {
-      const engine = d.engine
-      const environment = d.environment
-      return `- ${engine} (${environment})`
-    })
-    lines.push(...dbItems, '')
-  } else {
-    lines.push(t('No database'), '')
-  }
+  lines.push(`| ${t('Field')} | ${t('Value')} |`)
+  lines.push('| --- | --- |')
+  for (const [label, value] of rows) lines.push(`| ${inline(label)} | ${inline(value)} |`)
 
   lines.push('', `### ${t('Linked stack')}`, '')
-  const visibleLinks = showDomains ? domains : []
-  if (!showDomains) {
-    const svcLinks = services.filter((s) => showPaused || s.status !== 'Paused' && s.status !== 'Critical')
-    visibleLinks.push(...svcLinks)
-  }
-  visibleLinks.flatMap((resource) => {
-    if (resource.kind === 'domain') return [field(t('Domain'), resource.name)]
-    if (resource.kind === 'service') return [field(t(resource.serviceType), resource.name)]
-    if (resource.kind === 'database') return [field(t('Database'), resource.name)]
-    return []
-  })
-  lines.push(...(visibleLinks.length ? visibleLinks : [t('No linked resources')]), '')
+  const linkedLines = [
+    ...visibleDomains.map((resource) => field(t('Domain'), resource.name)),
+    ...visibleServices.map((resource) => field(t(resource.serviceType), resource.name)),
+    ...visibleDatabases.map((resource) => field(t('Database'), resource.name)),
+  ]
+  lines.push(...(linkedLines.length ? linkedLines : [t('No linked resources')]), '')
 
   if (showCost) {
+    const entries: string[] = []
     const costDomains = domains.filter((d) => d.annualCost > 0)
-    if (costDomains.length > 0) {
-      lines.push('', '### Cost Estimates', '')
-      costDomains.forEach((d) => {
-        lines.push(`- ${d.name}: $${d.annualCost} / year`)
-      })
+    if (costDomains.length) {
+      if (showDomains) {
+        for (const d of costDomains) entries.push(`- ${inline(d.name)}: ${money(d.annualCost)} / ${t('per year')}`)
+      } else {
+        // Keep the estimate when domains are hidden, without naming them.
+        const total = costDomains.reduce((sum, d) => sum + d.annualCost, 0)
+        entries.push(`- ${t('Domains')}: ${money(total)} / ${t('per year')}`)
+      }
     }
+    // Include subscriptions linked directly or via linked databases/services.
+    const subscriptionIds = new Set<string>(subscriptions.map((s) => s.id))
+    for (const resource of [...databases, ...services]) {
+      for (const id of resource.subscriptionIds) subscriptionIds.add(id)
+    }
+    for (const id of subscriptionIds) {
+      const found = resources.find((r) => r.id === id)
+      if (!found || found.kind !== 'subscription' || found.amount <= 0) continue
+      const subscription = found
+      const period = subscription.cycle === 'Annual' ? t('per year') : t('per month')
+      const label = subscription.name || subscription.provider
+      entries.push(label ? `- ${inline(label)}: ${money(subscription.amount)} / ${period}` : `- ${money(subscription.amount)} / ${period}`)
+    }
+    if (entries.length) lines.push('', `### ${t('Cost Estimates')}`, '', ...entries, '')
   }
 
   return lines.join('\n')
