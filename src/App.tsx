@@ -131,7 +131,8 @@ function WorkspaceApp({ query }: { query: WorkspaceQuery | undefined }) {
 
   const resources = query?.workspace?.resources ?? emptyResources
   const ready = Boolean(query?.workspace && !query.error)
-  const canSearch = ready && !busy && !selection && !quickLog && !showTemplates && !confirmation && !showShortcuts && !infrastructurePreview
+  const passphraseDialogOpen = encryptExport || Boolean(decrypting)
+  const canSearch = ready && !busy && !selection && !quickLog && !showTemplates && !confirmation && !showShortcuts && !infrastructurePreview && !passphraseDialogOpen
   const today = localDate(new Date(now))
   const active = views[view]
 
@@ -305,7 +306,8 @@ function WorkspaceApp({ query }: { query: WorkspaceQuery | undefined }) {
     setBusy(true)
     try {
       const imported = await readBackupFile(new File([JSON.stringify(decrypting.backup)], decrypting.fileName, { type: 'application/json' }), decryptPassphrase)
-      if (resources.length) {
+      const current = await readWorkspace()
+      if (current?.resources.length) {
         setDecrypting(null)
         setDecryptPassphrase('')
         setDecryptError(null)
