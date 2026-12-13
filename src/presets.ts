@@ -17,8 +17,8 @@ interface Preset {
 
 export const presets = [
   { label: 'Indie SaaS', slug: 'indie-saas', stack: 'Next.js · Postgres · Vercel', next: 'Deploy the app and test the first signup.', service: 'API', serviceName: 'vercel-app', engine: 'PostgreSQL', environment: 'Prod', monthly: 20, annual: 14, hosting: 'Vercel + managed Postgres' },
-  { label: 'Self-Hosted Homelab', slug: 'homelab', stack: 'Docker Compose', next: 'Restore a backup on a spare volume.', service: 'Worker', serviceName: 'worker', engine: 'MariaDB', environment: 'Local', monthly: 5, annual: 12, hosting: 'Self-hosted infrastructure' },
-  { label: 'Multi-Env App', slug: 'multi-env', stack: 'TypeScript · CI/CD', next: 'Run the migration in staging before deploying to production.', service: 'API', serviceName: 'api', engine: 'PostgreSQL', environment: 'Staging', monthly: 35, annual: 18, hosting: 'Cloud hosting' },
+  { label: 'Self-Hosted Homelab', slug: 'homelab', stack: 'Docker Compose', next: 'Restore a backup on a spare volume.', service: 'Worker', serviceName: 'worker', engine: 'MariaDB', environment: 'Local', monthly: 5, annual: 12, hosting: 'Example hosting' },
+  { label: 'Multi-Env App', slug: 'multi-env', stack: 'TypeScript · CI/CD', next: 'Run the migration in staging before deploying to production.', service: 'API', serviceName: 'api', engine: 'PostgreSQL', environment: 'Staging', monthly: 35, annual: 18, hosting: 'Example hosting' },
   { label: 'Self-Hosted Docker Stack', slug: 'docker-stack', stack: 'Docker Compose · Caddy', next: 'Start the stack locally and confirm health checks.', service: 'Worker', serviceName: 'compose-worker', engine: 'PostgreSQL', environment: 'Local', monthly: 5, annual: 12, hosting: 'Self-hosted infrastructure' },
   { label: 'IoT / Embedded Pipeline', slug: 'iot-edge', stack: 'MQTT · Timeseries', next: 'Connect a device and verify telemetry ingestion.', service: 'Worker', serviceName: 'telemetry-ingest', engine: 'SQLite', environment: 'Prod', monthly: 9, annual: 10, hosting: 'Edge hosting' },
 ] as const satisfies readonly Preset[]
