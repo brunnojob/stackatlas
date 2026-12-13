@@ -3,11 +3,13 @@ import assert from 'node:assert/strict'
 import {
   SNAP_GRID_SIZE,
   autoLayout,
+  mergePositions,
   positionsEqual,
   snapPosition,
   snapPositions,
   snapToGridValue,
   withPositions,
+  type PositionMap,
 } from '../src/layout'
 import {
   canRedo,
@@ -159,6 +161,42 @@ test('withPositions handles Map with IDs like constructor and __proto__', () => 
   // Unknown IDs (constructor, __proto__) should not affect the nodes
 })
 
+test('default layout resolves saved positions for node IDs like constructor and __proto__', () => {
+  const canvasNodes = [
+    { id: 'constructor', position: { x: 0, y: 0 } },
+    { id: '__proto__', position: { x: 240, y: 0 } },
+    { id: 'a', position: { x: 480, y: 0 } },
+  ]
+  const saved = new Map([
+    ['constructor', { x: 20, y: 40 }],
+    ['__proto__', { x: 260, y: 40 }],
+  ])
+  const positioned = withPositions(canvasNodes, saved)
+  assert.deepEqual(positioned.map((node) => node.position), [
+    { x: 20, y: 40 },
+    { x: 260, y: 40 },
+    { x: 480, y: 0 },
+  ])
+})
+
+test('mergePositions keeps Map semantics for IDs like constructor and __proto__', () => {
+  const base = new Map([
+    ['constructor', { x: 0, y: 0 }],
+    ['a', { x: 240, y: 0 }],
+  ])
+  const merged = mergePositions(base, new Map([
+    ['__proto__', { x: 10, y: 20 }],
+    ['constructor', { x: 30, y: 40 }],
+  ]))
+  assert.ok(merged instanceof Map)
+  assert.deepEqual(merged.get('__proto__'), { x: 10, y: 20 })
+  assert.deepEqual(merged.get('constructor'), { x: 30, y: 40 })
+  assert.deepEqual(merged.get('a'), { x: 240, y: 0 })
+  // The base map is not mutated.
+  assert.deepEqual(base.get('constructor'), { x: 0, y: 0 })
+  assert.equal(base.has('__proto__'), false)
+})
+
 test('positionsEqual works with Map containing IDs like constructor and __proto__', () => {
   const a = new Map([
     ['constructor', { x: 1, y: 2 }],
@@ -251,7 +289,7 @@ test('undo/redo walks pushed snapshots and clears the future on a new push', () 
   assert.ok(!canRedo(history))
 
   // Pushing an equal snapshot is a no-op.
-  assert.equal(pushHistory(history, { a: { x: 99, y: 99 } }, 50, positionsEqual), history)
+  assert.equal(pushHistory(history, new Map([['a', { x: 99, y: 99 }]]), 50, positionsEqual), history)
 })
 
 test('positions work with IDs like constructor and __proto__ (no prototype pollution)', () => {
@@ -289,5 +327,5 @@ test('commitHistory records the pre-drag snapshot once, after live replacements'
 
   // Committing an unchanged snapshot adds nothing.
   const unchanged = createHistory(start)
-  assert.equal(Object.fromEntries(commitHistory(unchanged, start, 50, positionsEqual).present), Object.fromEntries(start))
+  assert.deepEqual(Object.fromEntries(commitHistory(unchanged, start, 50, positionsEqual).present), Object.fromEntries(start))
 })

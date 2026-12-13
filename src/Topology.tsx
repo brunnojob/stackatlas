@@ -1,14 +1,14 @@
 import { memo, useEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from 'react'
 import { Background, BackgroundVariant, Handle, MarkerType, Position, ReactFlow, ReactFlowProvider, useReactFlow, useStore, type Edge, type Node, type NodeChange, type NodeProps } from '@xyflow/react'
-import { ArrowDown, ArrowRight, ArrowUpRight, ChevronDown, Copy, Crosshair, Download, GitFork, List, Magnet, Maximize, Minus, Network, Plus, Redo2, Undo2 } from 'lucide-react'
+import { ArrowDown, ArrowRight, ArrowUpRight, ChevronDown, Copy, Crosshair, Download, GitFork, Layers3, List, Magnet, Maximize, Minus, Network, Plus, Redo2, Undo2 } from 'lucide-react'
 import { getStatus, kindLabels, resourceKinds, type Project, type Resource, type ResourceKind, type Status } from './model'
 import { Badge, EmptyState, KindIcon, kindIcons } from './ui'
 import { displayChoice, type Message, type Translator } from './i18n'
 import { usePreferences } from './preferences'
 import { demoText } from './demo'
 import { downloadBlob } from './files'
-import { canExportPng, defaultExportPadding, makeTopologyPng, makeTopologySvg, maxExportPadding, type PngScale } from './topologyExport'
-import { SNAP_GRID_SIZE, autoLayout, positionsEqual, snapPosition, withPositions, type LayoutDirection, type PositionMap } from './layout'
+import { canExportPng, defaultExportPadding, makeTopologyMermaid, makeTopologyPng, makeTopologySvg, maxExportPadding, type MermaidDirection, type PngScale } from './topologyExport'
+import { SNAP_GRID_SIZE, autoLayout, mergePositions, positionsEqual, snapPosition, withPositions, type LayoutDirection, type Position as LayoutPosition, type PositionMap } from './layout'
 import { HISTORY_LIMIT, canRedo, canUndo, commitHistory, pushHistory, redoHistory, replaceHistoryPresent, undoHistory, type HistoryState } from './history'
 
 export type GraphMode = 'graph' | 'list'
@@ -146,7 +146,7 @@ function GraphControls({ focus }: { focus: { id: string } | null }) {
   )
 }
 
-export function Topology({ resources, today, mode, setMode, inspect, create, duplicateProject, duplicateDisabled, focus, selectedId, layoutHistory, setLayoutHistory }: {
+export function Topology({ resources, today, mode, setMode, inspect, create, duplicateProject, duplicateDisabled, focus, selectedId, layoutHistory, setLayoutHistory, loadStarterTemplate }: {
   resources: Resource[]
   today: string
   mode: GraphMode
@@ -159,6 +159,7 @@ export function Topology({ resources, today, mode, setMode, inspect, create, dup
   selectedId?: string
   layoutHistory: HistoryState<PositionMap>
   setLayoutHistory: Dispatch<SetStateAction<HistoryState<PositionMap>>>
+  loadStarterTemplate?: () => void
 }) {
   const { t, theme, money } = usePreferences()
   const [exporting, setExporting] = useState(false)
@@ -168,6 +169,8 @@ export function Topology({ resources, today, mode, setMode, inspect, create, dup
   const [exportPadding, setExportPadding] = useState(defaultExportPadding)
   const [transparent, setTransparent] = useState(false)
   const [pngScale, setPngScale] = useState<PngScale>(2)
+  const [mermaidDirection, setMermaidDirection] = useState<MermaidDirection>('LR')
+  const [exportNotice, setExportNotice] = useState<Message | null>(null)
   const exportMenu = useRef<HTMLDetailsElement>(null)
   const { nodes, edges } = useMemo(() => buildTopology(resources, today, t), [resources, today, t])
   const positions = layoutHistory.present
@@ -193,17 +196,13 @@ export function Topology({ resources, today, mode, setMode, inspect, create, dup
   }
 
   function handleNodesChange(changes: NodeChange<ResourceNode>[]) {
-    let next: PositionMap = new Map()
-    let changed = false
+    const next = new Map<string, LayoutPosition>()
     for (const change of changes) {
       if (change.type !== 'position' || !change.position) continue
-      changed = true
       next.set(change.id, snapToGridEnabled ? snapPosition(change.position) : change.position)
     }
-    if (changed) {
-      const dragged = Object.fromEntries(next)
-      setLayoutHistory((history) => replaceHistoryPresent(history, { ...history.present, ...dragged }))
-    }
+    if (next.size === 0) return
+    setLayoutHistory((history) => replaceHistoryPresent(history, mergePositions(history.present, next)))
   }
 
   useEffect(() => {
@@ -222,8 +221,22 @@ export function Topology({ resources, today, mode, setMode, inspect, create, dup
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [mode])
+  async function copyMermaid() {
+    setExportError(null)
+    setExportNotice(null)
+    const diagram = makeTopologyMermaid(nodes.map(({ id, data: { resource } }) => ({ id, kind: resource.kind, name: resource.name })), edges, mermaidDirection)
+    if (!diagram) return
+    try {
+      await navigator.clipboard.writeText(diagram)
+      if (exportMenu.current) exportMenu.current.open = false
+      setExportNotice('Topology diagram copied to clipboard.')
+    } catch {
+      setExportError('The browser could not copy the topology diagram.')
+    }
+  }
   async function exportImage(format: 'svg' | 'png') {
     setExportError(null)
+    setExportNotice(null)
     setExporting(true)
     try {
       const css = getComputedStyle(document.documentElement)
@@ -271,14 +284,18 @@ export function Topology({ resources, today, mode, setMode, inspect, create, dup
               exportMenu.current.querySelector('summary')?.focus()
             }
           }}>
-            <summary className="button" aria-label={t('Export image')}><Download size={15} aria-hidden />{t('Export')}<ChevronDown size={13} aria-hidden /></summary>
-            <div className="export-options" role="group" aria-label={t('Image export options')}>
+            <summary className="button" aria-label={t('Export diagram')}><Download size={15} aria-hidden />{t('Export')}<ChevronDown size={13} aria-hidden /></summary>
+            <div className="export-options" role="group" aria-label={t('Diagram export options')}>
               <label className="export-field"><span>{t('Padding')}</span><input type="number" min={0} max={maxExportPadding} step={4} value={exportPadding} onChange={(event) => setExportPadding(Math.min(maxExportPadding, Math.max(0, Math.round(Number(event.target.value) || 0))))} /></label>
               <label className="checkbox-row"><input type="checkbox" checked={transparent} onChange={(event) => setTransparent(event.target.checked)} />{t('Transparent background')}</label>
               <label className="export-field"><span>{t('PNG scale')}</span><select value={pngScale} onChange={(event) => setPngScale(Number(event.target.value) as PngScale)}><option value={2}>2×</option><option value={3}>3×</option></select></label>
               <div className="export-buttons">
                 <button type="button" className="button" disabled={exporting} onClick={() => void exportImage('svg')}>{t('Export SVG')}</button>
                 <button type="button" className="button" disabled={exporting} onClick={() => void exportImage('png')}>{t('Export PNG ({scale}×)', { scale: pngScale })}</button>
+              </div>
+              <label className="export-field"><span>{t('Mermaid direction')}</span><select value={mermaidDirection} onChange={(event) => setMermaidDirection(event.target.value as MermaidDirection)}><option value="LR">flowchart LR</option><option value="TD">graph TD</option></select></label>
+              <div className="export-buttons">
+                <button type="button" className="button export-wide" onClick={() => void copyMermaid()}>{t('Copy Mermaid')}</button>
               </div>
             </div>
           </details>}
@@ -289,6 +306,7 @@ export function Topology({ resources, today, mode, setMode, inspect, create, dup
         </div>
       </header>
       {exportError && <p className="topology-export-error" role="status">{t(exportError)}</p>}
+      {exportNotice && <p className="topology-export-notice" role="status">{t(exportNotice)}</p>}
       <div className="graph-legend" data-view={mode}>
         {resourceKinds.map((kind) => {
           const Icon = kindIcons[kind]
@@ -299,7 +317,10 @@ export function Topology({ resources, today, mode, setMode, inspect, create, dup
         <div className="graph-empty">
           <EmptyState icon={<Network size={25} />} title={t('Your topology starts here')}>
             <p>{t('Add a resource to begin mapping your infrastructure.')}</p>
-            <button type="button" className="button primary" onClick={() => create('domain')}><Plus size={15} />{t('Add a domain')}</button>
+            <div className="empty-actions">
+              <button type="button" className="button primary" onClick={() => create('domain')}><Plus size={15} />{t('Add a domain')}</button>
+              {loadStarterTemplate && <button type="button" className="button" onClick={loadStarterTemplate}><Layers3 size={15} />{t('Load Starter Template')}</button>}
+            </div>
           </EmptyState>
         </div>
       )}

@@ -66,7 +66,7 @@ Use **Duplicate** on a project card or its Topology Canvas node to reuse its con
 
 ### Quick Search Command Palette
 
-Press `Cmd+K` on macOS or `Ctrl+K` on Windows and Linux, or select **Search**. Filter by name, resource type, or domain. Use the arrow keys and `Enter` to focus a project in the Execution Queue or center a node and open its inspector in the Topology Canvas.
+Press `Cmd+K` on macOS or `Ctrl+K` on Windows and Linux, or select **Search**. Fuzzy search projects, domains, databases, services, subscriptions, and queued tasks by name, type, or domain. Quick actions create a project, export a JSON backup, toggle the theme, or filter renewals expiring within 14 days. Use the arrow keys and `Enter` to run an action or focus a project in the Execution Queue or center a node and open its inspector in the Topology Canvas.
 
 ### Import infrastructure locally
 
@@ -76,16 +76,16 @@ The importer reads declarations locally and does not run Compose or Terraform, r
 
 ### Localized Starter Workspace Templates
 
-Open **Workspace templates** and select **Indie SaaS**, **Self-Hosted Homelab**, or **Multi-Env App**. Each preset adds a project with a next step and linked infrastructure in one click. Templates are available in English and Brazilian Portuguese and add records alongside your existing workspace data in IndexedDB. The example costs are illustrative.
+Open **Load Starter Template** (or **Workspace templates**) and select **Indie SaaS** (Next.js + Postgres + Vercel), **Self-Hosted Homelab**, **Multi-Env App** (linked staging and production resources), **Self-Hosted Docker Stack**, or **IoT / Embedded Pipeline**. Each preset adds a project with a next step and linked infrastructure in one click. Templates are available in English and Brazilian Portuguese and add records alongside your existing workspace data in IndexedDB. The example costs are illustrative.
 
-Your workspace starts empty. Use **Add project** to add your own data, **Workspace templates** to add a starter stack, or **Load Demo Stack** to explore three sample projects and their linked resources. Loading the demo asks for confirmation if the workspace already contains resources. **Reset** clears the workspace, and it stays empty on reload.
+Your workspace starts empty. Use **Add project** to add your own data, **Load Starter Template** to add a curated starter stack, or **Load Demo Stack** to explore three sample projects and their linked resources. The starter selector appears when the workspace or canvas is empty. Loading the demo asks for confirmation if the workspace already contains resources. **Reset** clears the workspace, and it stays empty on reload.
 
 <details>
 <summary>Topology, renewals, and preferences</summary>
 
 The **Topology Canvas** shows the connections between projects and their dependencies. The **Database Map** shows which projects depend on each instance. **Domains & Subscriptions** tracks recurring costs, renewal dates, browser reminders, and calendar exports.
 
-In **Topology Canvas**, open **Export** and choose **Export SVG** for a vector image or **Export PNG** for a 2× or 3× raster image. Set the padding and optionally use a transparent background. Exports use the current theme and include the whole graph, regardless of pan or zoom. Export runs offline and includes node labels, visible summaries, and links, not private notes. Very large graphs can still be exported as SVG.
+In **Topology Canvas**, open **Export** and choose **Export SVG** for a vector image or **Export PNG** for a 2× or 3× raster image. Set the padding and optionally use a transparent background. Choose a Mermaid direction (`flowchart LR` or `graph TD`) and select **Copy Mermaid** to copy the whole graph as a fenced Mermaid diagram for a README; it includes resource names and links, grouped by kind. Exports use the current theme and include the whole graph, regardless of pan or zoom. Export runs offline and includes node labels, visible summaries, and links, not private notes. Very large graphs can still be exported as SVG.
 
 Use **Pause reminders** or **Resume reminders** under **Browser reminders** after granting notification permission. The choice is saved in this browser without changing site permissions or calendar exports.
 

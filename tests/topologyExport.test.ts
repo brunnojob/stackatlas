@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { canExportPng, defaultExportPadding, exportPadding, makeTopologySvg, maxExportPadding, type ExportNode } from '../src/topologyExport'
+import { canExportPng, defaultExportPadding, exportPadding, makeTopologyMermaid, makeTopologySvg, maxExportPadding, type ExportNode, type MermaidNode } from '../src/topologyExport'
 import { autoLayout, withPositions } from '../src/layout'
 
 const palette = {
@@ -63,21 +63,18 @@ test('backward edges expand the fitted bounds instead of clipping the route', ()
   assert.equal(result.height, 100)
 })
 
-test('export built from current canvas positions uses the auto-layout coordinates, not defaults', () => {
-  const canvasNodes = [
-    { id: 'a', position: { x: 0, y: 0 } },
-    { id: 'b', position: { x: 240, y: 0 } },
-    { id: 'c', position: { x: 480, y: 0 } },
-  ]
-  const edges = [{ source: 'a', target: 'b' }, { source: 'b', target: 'c' }]
-  const current = autoLayout(canvasNodes, edges, { direction: 'TB' })
-  // Mirrors Topology.tsx: exportImage maps the positioned (selected) nodes.
-  const positioned = withPositions(canvasNodes, current)
+test('image export keeps valid coordinates for IDs like constructor and __proto__', () => {
+  const ids = ['constructor', '__proto__', 'a']
+  const edges = [{ source: 'constructor', target: '__proto__' }, { source: '__proto__', target: 'a' }]
+  const positions = autoLayout(ids.map((id) => ({ id })), edges, { direction: 'TB' })
+  const positioned = withPositions(ids.map((id) => ({ id, position: { x: 0, y: 0 } })), positions)
   const result = makeTopologySvg(positioned.map((entry) => node(entry.id, entry.position.x, entry.position.y)), edges, palette, { padding: 0 })
   assert.ok(result)
-  // Tall TB stack fits height 264+80; the default row would be 80 tall.
-  assert.equal(result.height, 264 + 80)
+  assert.ok(!result.svg.includes('NaN'))
   assert.match(result.svg, /translate\(0 264\)/)
+  assert.equal((result.svg.match(/marker-end=/g) ?? []).length, 2)
+  assert.match(result.svg, /<title>Project constructor<\/title>/)
+  assert.match(result.svg, /<title>Project __proto__<\/title>/)
 })
 
 test('PNG export limits account for the chosen 2x or 3x scale', () => {
@@ -85,4 +82,72 @@ test('PNG export limits account for the chosen 2x or 3x scale', () => {
   assert.equal(canExportPng(2000, 2000, 3), false)
   assert.equal(canExportPng(4000, 1000, 2), true)
   assert.equal(canExportPng(4000, 1000, 3), false)
+})
+
+const mermaidNode = (id: string, kind: MermaidNode['kind'], name: string): MermaidNode => ({ id, kind, name })
+
+test('Mermaid export groups nodes by kind and links them left to right by default', () => {
+  const result = makeTopologyMermaid([
+    mermaidNode('site', 'domain', 'example.com'),
+    mermaidNode('app', 'project', 'Web App'),
+    mermaidNode('db', 'database', 'Main DB'),
+  ], [
+    { source: 'site', target: 'app' },
+    { source: 'app', target: 'db' },
+  ])
+  assert.equal(result, [
+    '```mermaid',
+    'flowchart LR',
+    '  subgraph domain["Domains"]',
+    '    n0["example.com"]',
+    '  end',
+    '  subgraph project["Projects"]',
+    '    n1["Web App"]',
+    '  end',
+    '  subgraph database["Databases"]',
+    '    n2["Main DB"]',
+    '  end',
+    '  n0 --> n1',
+    '  n1 --> n2',
+    '```',
+    '',
+  ].join('\n'))
+})
+
+test('Mermaid export supports top-down graph TD direction', () => {
+  const result = makeTopologyMermaid([mermaidNode('app', 'project', 'Web App')], [], 'TD')
+  assert.ok(result)
+  assert.match(result, /^```mermaid\ngraph TD\n/)
+})
+
+test('Mermaid export escapes labels and never emits raw resource ids', () => {
+  const result = makeTopologyMermaid([
+    mermaidNode('end', 'project', 'A "quoted" [app]; <b> & more'),
+    mermaidNode('graph', 'service', 'Worker\nAPI'),
+  ], [{ source: 'end', target: 'graph' }])
+  assert.ok(result)
+  assert.match(result, /n0\["A #34;quoted#34; #91;app#93;#59; #60;b#62; #38; more"\]/)
+  assert.match(result, /n1\["Worker API"\]/)
+  assert.match(result, /n0 --> n1/)
+  assert.ok(!result.includes('end[') && !result.includes('graph['))
+})
+
+test('Mermaid export drops unknown and duplicate edges and duplicate nodes', () => {
+  const result = makeTopologyMermaid([
+    mermaidNode('app', 'project', 'Web App'),
+    mermaidNode('app', 'project', 'Duplicate'),
+    mermaidNode('db', 'database', 'Main DB'),
+  ], [
+    { source: 'app', target: 'db' },
+    { source: 'app', target: 'db' },
+    { source: 'app', target: 'missing' },
+    { source: 'missing', target: 'db' },
+  ])
+  assert.ok(result)
+  assert.equal((result.match(/-->/g) ?? []).length, 1)
+  assert.ok(!result.includes('Duplicate'))
+})
+
+test('Mermaid export returns null for an empty graph', () => {
+  assert.equal(makeTopologyMermaid([], []), null)
 })

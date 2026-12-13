@@ -63,6 +63,17 @@ export function positionsEqual(a: PositionMap, b: PositionMap): boolean {
 }
 
 /**
+ * Merge updated positions into a copy of `base`. Keeps Map semantics so
+ * ids such as `constructor` or `__proto__` are stored as ordinary keys
+ * instead of hitting inherited object properties.
+ */
+export function mergePositions(base: PositionMap, updates: PositionMap): PositionMap {
+  const result = new Map(base)
+  for (const [id, position] of updates) result.set(id, position)
+  return result
+}
+
+/**
  * Overlay saved canvas positions on nodes, keeping each node's own
  * position when no saved position exists. Unknown ids in the map are
  * ignored, so a remounted canvas (after a view switch) reproduces the

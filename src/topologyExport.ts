@@ -24,6 +24,51 @@ export type ExportOptions = {
   transparent?: boolean
 }
 export type PngScale = 2 | 3
+export type MermaidDirection = 'TD' | 'LR'
+export type MermaidNode = Pick<ExportNode, 'id' | 'kind' | 'name'>
+
+const mermaidGroups: { kind: ResourceKind; label: string }[] = [
+  { kind: 'domain', label: 'Domains' },
+  { kind: 'project', label: 'Projects' },
+  { kind: 'database', label: 'Databases' },
+  { kind: 'service', label: 'Services' },
+  { kind: 'subscription', label: 'Infra / Subscriptions' },
+]
+
+function mermaidLabel(value: string) {
+  return value.replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/\s+/g, ' ').trim()
+    .replace(/["#&<>%;\\`\[\]]/g, (character) => `#${character.charCodeAt(0)};`)
+}
+
+/**
+ * Serialize the topology graph as a fenced Mermaid diagram, ready to paste
+ * into a README. Node ids are replaced with positional ids so arbitrary
+ * resource ids (including Mermaid keywords) cannot break the syntax, and
+ * edges pointing at unknown nodes or repeating an earlier edge are dropped.
+ * Returns null for an empty graph, mirroring makeTopologySvg.
+ */
+export function makeTopologyMermaid(nodes: MermaidNode[], edges: ExportEdge[], direction: MermaidDirection = 'LR') {
+  const unique = nodes.filter((node, index) => nodes.findIndex((item) => item.id === node.id) === index)
+  if (!unique.length) return null
+  const mermaidId = new Map(unique.map((node, index) => [node.id, `n${index}`]))
+  const lines = ['```mermaid', direction === 'TD' ? 'graph TD' : 'flowchart LR']
+  for (const { kind, label } of mermaidGroups) {
+    const members = unique.filter((node) => node.kind === kind)
+    if (!members.length) continue
+    lines.push(`  subgraph ${kind}["${mermaidLabel(label)}"]`)
+    for (const node of members) lines.push(`    ${mermaidId.get(node.id)}["${mermaidLabel(node.name)}"]`)
+    lines.push('  end')
+  }
+  const seen = new Set<string>()
+  for (const { source, target } of edges) {
+    const from = mermaidId.get(source), to = mermaidId.get(target)
+    if (!from || !to || seen.has(`${from}->${to}`)) continue
+    seen.add(`${from}->${to}`)
+    lines.push(`  ${from} --> ${to}`)
+  }
+  lines.push('```', '')
+  return lines.join('\n')
+}
 
 const nodeWidth = 195
 const nodeHeight = 80
