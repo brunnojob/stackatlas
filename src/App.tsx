@@ -6,7 +6,7 @@ import { defaultCurrency, kindLabels, localDate, makeResource, resourceKinds, ty
 import { makeDemo } from './demo'
 import { makePreset, presets } from './presets'
 import { describeBackupError, exportWorkspace, readBackup } from './files'
-import { decodeSnapshot, encodeSnapshot, maxSnapshotLength, snapshotFromHash, snapshotUrl, type Snapshot } from './snapshot'
+import { decodeSnapshot, encodeSnapshot, SnapshotTooLargeError, snapshotFromHash, snapshotUrl, type Snapshot } from './snapshot'
 import { checkReminders } from './reminders'
 import type { Language, Message } from './i18n'
 import { PreferencesProvider, themes, usePreferences } from './preferences'
@@ -338,11 +338,15 @@ function WorkspaceApp({ query }: { query: WorkspaceQuery | undefined }) {
     if (!ready || busy) return
     try {
       const payload = await encodeSnapshot(resources, currency)
-      if (payload.length > maxSnapshotLength) throw new Error('Snapshot too large')
       await navigator.clipboard.writeText(snapshotUrl(payload))
       setToast({ message: 'Shareable link copied' })
-    } catch {
-      setToast({ message: 'The browser could not copy the shareable link.', error: true })
+    } catch (error) {
+      setToast({
+        message: error instanceof SnapshotTooLargeError
+          ? 'This workspace is too large to share as a link. Export JSON instead.'
+          : 'The browser could not copy the shareable link.',
+        error: true,
+      })
     }
   }
 

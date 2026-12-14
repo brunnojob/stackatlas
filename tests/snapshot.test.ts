@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { decodeSnapshot, encodeSnapshot, maxSnapshotLength, snapshotFromHash, snapshotUrl } from '../src/snapshot'
+import { decodeSnapshot, encodeSnapshot, maxDecodedBytes, maxSnapshotLength, SnapshotTooLargeError, snapshotFromHash, snapshotUrl } from '../src/snapshot'
 import type { Resource } from '../src/model'
 
 const resources: Resource[] = [
@@ -26,6 +26,17 @@ test('snapshotUrl keeps the payload in the fragment only', async () => {
   const payload = await encodeSnapshot(resources, 'USD')
   const url = snapshotUrl(payload, { origin: 'https://example.com', pathname: '/app/' })
   assert.equal(url, `https://example.com/app/#snapshot=${payload}`)
+})
+
+test('encodeSnapshot rejects a highly compressible workspace over the decoded-size limit', async () => {
+  // Repeated notes gzip to a short link, but the decoded JSON exceeds the
+  // 2 MiB limit decodeSnapshot enforces, so the link could never be reopened.
+  const large: Resource[] = Array.from({ length: 800 }, (_, index) => ({
+    id: `db-${index}`, kind: 'database', name: `DB ${index}`, notes: 'a'.repeat(3000),
+    engine: 'PostgreSQL', environment: 'Prod', status: 'Healthy', subscriptionIds: [],
+  }))
+  assert.ok(JSON.stringify(large).length > maxDecodedBytes)
+  await assert.rejects(encodeSnapshot(large, 'USD'), SnapshotTooLargeError)
 })
 
 test('decodeSnapshot rejects malformed and oversized payloads', async () => {

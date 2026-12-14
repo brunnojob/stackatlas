@@ -84,6 +84,7 @@ const portuguese = {
   'Copy shareable link': 'Copiar link compartilhável',
   'Shareable link copied': 'Link compartilhável copiado',
   'The browser could not copy the shareable link.': 'O navegador não conseguiu copiar o link compartilhável.',
+  'This workspace is too large to share as a link. Export JSON instead.': 'Esta área de trabalho é grande demais para compartilhar como link. Exporte em JSON.',
   'This snapshot link could not be opened.': 'Não foi possível abrir este link de snapshot.',
   'Shared snapshot': 'Snapshot compartilhado',
   'This link contains {count} resources in {currency}. Preview it here first — nothing is saved until you import it.': 'Este link contém {count} recursos na moeda {currency}. Visualize aqui primeiro — nada é salvo até você importar.',
