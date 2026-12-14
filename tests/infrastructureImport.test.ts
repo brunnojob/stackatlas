@@ -104,9 +104,8 @@ test('package.json detection maps frameworks to the stack and SDKs to linked res
     devDependencies: { prisma: '6.0.0', typescript: '5.0.0' },
   }))
   assert.equal(detected.projectName, 'shop-web')
-  assert.equal(detected.stack, 'Next.js + React + TypeScript')
+  assert.equal(detected.stack, 'Next.js + React + Prisma + TypeScript')
   assert.deepEqual(detected.nodes, [
-    { kind: 'database', name: 'Prisma', engine: 'Other' },
     { kind: 'service', name: 'Stripe', serviceType: 'API' },
     { kind: 'service', name: 'Redis', serviceType: 'Cache' },
     { kind: 'service', name: 'BullMQ', serviceType: 'Worker' },
@@ -116,6 +115,41 @@ test('package.json detection maps frameworks to the stack and SDKs to linked res
   assert.ok(!JSON.stringify(resources).includes(redact))
   assert.throws(() => parsePackageJson('{'), { code: 'syntax' })
   assert.throws(() => parsePackageJson('{"dependencies":{"left-pad":"1.0.0"}}'), { code: 'empty' })
+})
+
+test('package.json detection ignores dependencies named like inherited Object properties', () => {
+  // Raw JSON so `__proto__` is an own key, as it would be in a real file.
+  const detected = parsePackageJson(
+    '{"name":"api","dependencies":{"constructor":"1.0.0","toString":"1.0.0","hasOwnProperty":"1.0.0","__proto__":"1.0.0","express":"4.0.0","pg":"8.0.0"}}',
+  )
+  assert.equal(detected.stack, 'Express')
+  assert.deepEqual(detected.nodes, [{ kind: 'database', name: 'PostgreSQL', engine: 'PostgreSQL' }])
+  const resources = makeInfrastructureResources(detected.nodes, detected.projectName!, detected.stack, 'Local')
+  assert.ok(exportSchema.safeParse({ format: 'stackatlas', version: 1, exportedAt: new Date().toISOString(), resources }).success)
+  // Unknown dependencies alone are left alone, not turned into resources.
+  assert.throws(() => parsePackageJson('{"dependencies":{"constructor":"1.0.0"}}'), { code: 'empty' })
+})
+
+test('package.json detection shows ORMs in the stack and reserves database nodes for database technologies', () => {
+  const drizzle = parsePackageJson(JSON.stringify({
+    name: 'api',
+    dependencies: { 'drizzle-orm': '0.44.0', pg: '8.0.0' },
+  }))
+  assert.equal(drizzle.stack, 'Drizzle ORM')
+  assert.deepEqual(drizzle.nodes, [{ kind: 'database', name: 'PostgreSQL', engine: 'PostgreSQL' }])
+
+  const prisma = parsePackageJson(JSON.stringify({
+    name: 'api',
+    dependencies: { '@prisma/client': '6.0.0', pg: '8.0.0' },
+    devDependencies: { prisma: '6.0.0' },
+  }))
+  assert.equal(prisma.stack, 'Prisma')
+  assert.deepEqual(prisma.nodes, [{ kind: 'database', name: 'PostgreSQL', engine: 'PostgreSQL' }])
+
+  // An ORM on its own still lands in the stack, without inventing a database.
+  const ormOnly = parsePackageJson(JSON.stringify({ name: 'api', dependencies: { 'drizzle-orm': '0.44.0' } }))
+  assert.equal(ormOnly.stack, 'Drizzle ORM')
+  assert.deepEqual(ormOnly.nodes, [])
 })
 
 test('.env.example detection reads key names only and never values', () => {

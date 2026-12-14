@@ -111,42 +111,46 @@ export async function parseCompose(text: string): Promise<NodeSpec[]> {
 
 type Detected = { stack: string; nodes: NodeSpec[]; projectName?: string }
 
-/** Frameworks become the project's stack label; everything else becomes a linked resource. */
-const frameworkPackages: Record<string, string> = {
-  next: 'Next.js', react: 'React', vue: 'Vue', nuxt: 'Nuxt', '@angular/core': 'Angular',
-  svelte: 'Svelte', '@sveltejs/kit': 'SvelteKit', express: 'Express', fastify: 'Fastify',
-  '@nestjs/core': 'NestJS', hono: 'Hono', astro: 'Astro', remix: 'Remix', '@remix-run/node': 'Remix',
-  'react-native': 'React Native', electron: 'Electron', vite: 'Vite', typescript: 'TypeScript',
-}
+/**
+ * Frameworks and ORMs become the project's stack label; database technologies
+ * and service SDKs become linked resources. Maps (not plain objects) so a
+ * dependency named e.g. `constructor` cannot resolve to a property inherited
+ * from Object.prototype; unknown dependencies are simply ignored.
+ */
+const stackPackages = new Map<string, string>([
+  ['next', 'Next.js'], ['react', 'React'], ['vue', 'Vue'], ['nuxt', 'Nuxt'], ['@angular/core', 'Angular'],
+  ['svelte', 'Svelte'], ['@sveltejs/kit', 'SvelteKit'], ['express', 'Express'], ['fastify', 'Fastify'],
+  ['@nestjs/core', 'NestJS'], ['hono', 'Hono'], ['astro', 'Astro'], ['remix', 'Remix'], ['@remix-run/node', 'Remix'],
+  ['react-native', 'React Native'], ['electron', 'Electron'], ['vite', 'Vite'], ['typescript', 'TypeScript'],
+  // ORMs describe how the project talks to a database, not a database itself.
+  ['prisma', 'Prisma'], ['@prisma/client', 'Prisma'], ['drizzle-orm', 'Drizzle ORM'],
+])
 
-const packageNodes: Record<string, NodeSpec> = {
-  prisma: { kind: 'database', name: 'Prisma', engine: 'Other' },
-  '@prisma/client': { kind: 'database', name: 'Prisma', engine: 'Other' },
-  'drizzle-orm': { kind: 'database', name: 'Drizzle', engine: 'Other' },
-  pg: { kind: 'database', name: 'PostgreSQL', engine: 'PostgreSQL' },
-  mysql2: { kind: 'database', name: 'MySQL', engine: 'MySQL' },
-  mariadb: { kind: 'database', name: 'MariaDB', engine: 'MariaDB' },
-  mongoose: { kind: 'database', name: 'MongoDB', engine: 'MongoDB' },
-  mongodb: { kind: 'database', name: 'MongoDB', engine: 'MongoDB' },
-  'better-sqlite3': { kind: 'database', name: 'SQLite', engine: 'SQLite' },
-  sqlite3: { kind: 'database', name: 'SQLite', engine: 'SQLite' },
-  '@supabase/supabase-js': { kind: 'database', name: 'Supabase', engine: 'Supabase' },
-  redis: { kind: 'service', name: 'Redis', serviceType: 'Cache' },
-  ioredis: { kind: 'service', name: 'Redis', serviceType: 'Cache' },
-  '@upstash/redis': { kind: 'service', name: 'Upstash Redis', serviceType: 'Cache' },
-  bullmq: { kind: 'service', name: 'BullMQ', serviceType: 'Worker' },
-  stripe: { kind: 'service', name: 'Stripe', serviceType: 'API' },
-  '@clerk/nextjs': { kind: 'service', name: 'Clerk', serviceType: 'API' },
-  '@clerk/clerk-react': { kind: 'service', name: 'Clerk', serviceType: 'API' },
-  resend: { kind: 'service', name: 'Resend', serviceType: 'API' },
-  '@sendgrid/mail': { kind: 'service', name: 'SendGrid', serviceType: 'API' },
-  twilio: { kind: 'service', name: 'Twilio', serviceType: 'API' },
-  openai: { kind: 'service', name: 'OpenAI', serviceType: 'API' },
-  '@anthropic-ai/sdk': { kind: 'service', name: 'Anthropic', serviceType: 'API' },
-  '@sentry/node': { kind: 'service', name: 'Sentry', serviceType: 'API' },
-  firebase: { kind: 'service', name: 'Firebase', serviceType: 'API' },
-  'firebase-admin': { kind: 'service', name: 'Firebase', serviceType: 'API' },
-}
+const packageNodes = new Map<string, NodeSpec>([
+  ['pg', { kind: 'database', name: 'PostgreSQL', engine: 'PostgreSQL' }],
+  ['mysql2', { kind: 'database', name: 'MySQL', engine: 'MySQL' }],
+  ['mariadb', { kind: 'database', name: 'MariaDB', engine: 'MariaDB' }],
+  ['mongoose', { kind: 'database', name: 'MongoDB', engine: 'MongoDB' }],
+  ['mongodb', { kind: 'database', name: 'MongoDB', engine: 'MongoDB' }],
+  ['better-sqlite3', { kind: 'database', name: 'SQLite', engine: 'SQLite' }],
+  ['sqlite3', { kind: 'database', name: 'SQLite', engine: 'SQLite' }],
+  ['@supabase/supabase-js', { kind: 'database', name: 'Supabase', engine: 'Supabase' }],
+  ['redis', { kind: 'service', name: 'Redis', serviceType: 'Cache' }],
+  ['ioredis', { kind: 'service', name: 'Redis', serviceType: 'Cache' }],
+  ['@upstash/redis', { kind: 'service', name: 'Upstash Redis', serviceType: 'Cache' }],
+  ['bullmq', { kind: 'service', name: 'BullMQ', serviceType: 'Worker' }],
+  ['stripe', { kind: 'service', name: 'Stripe', serviceType: 'API' }],
+  ['@clerk/nextjs', { kind: 'service', name: 'Clerk', serviceType: 'API' }],
+  ['@clerk/clerk-react', { kind: 'service', name: 'Clerk', serviceType: 'API' }],
+  ['resend', { kind: 'service', name: 'Resend', serviceType: 'API' }],
+  ['@sendgrid/mail', { kind: 'service', name: 'SendGrid', serviceType: 'API' }],
+  ['twilio', { kind: 'service', name: 'Twilio', serviceType: 'API' }],
+  ['openai', { kind: 'service', name: 'OpenAI', serviceType: 'API' }],
+  ['@anthropic-ai/sdk', { kind: 'service', name: 'Anthropic', serviceType: 'API' }],
+  ['@sentry/node', { kind: 'service', name: 'Sentry', serviceType: 'API' }],
+  ['firebase', { kind: 'service', name: 'Firebase', serviceType: 'API' }],
+  ['firebase-admin', { kind: 'service', name: 'Firebase', serviceType: 'API' }],
+])
 
 /** Key-name prefixes only; values from an env file are never read or stored. */
 const envPrefixes: [RegExp, NodeSpec][] = [
@@ -195,8 +199,8 @@ export function parsePackageJson(text: string): Detected {
     if (group) for (const dep of Object.keys(group)) deps.add(dep)
   }
   if (!deps.size && typeof pkg.name !== 'string') throw new InfrastructureImportError('format')
-  const stack = [...deps].map((dep) => frameworkPackages[dep]).filter(Boolean)
-  const nodes = dedupe([...deps].map((dep) => packageNodes[dep]).filter((node) => node !== undefined))
+  const stack = [...deps].map((dep) => stackPackages.get(dep)).filter((label) => label !== undefined)
+  const nodes = dedupe([...deps].map((dep) => packageNodes.get(dep)).filter((node) => node !== undefined))
   if (!stack.length && !nodes.length) throw new InfrastructureImportError('empty')
   const rawName = typeof pkg.name === 'string' ? pkg.name.replace(/^@[^/]+\//, '') : ''
   const projectName = name(rawName, /^[a-zA-Z0-9][a-zA-Z0-9._-]*$/)
