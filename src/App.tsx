@@ -146,13 +146,19 @@ function WorkspaceApp({ query }: { query: WorkspaceQuery | undefined }) {
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.isComposing || event.altKey || event.shiftKey) return
       if (!(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== 'k') return
+      // Preserve the toggle-close when the palette itself is open, even if a
+      // passphrase dialog is also open; otherwise that dialog would block it.
+      if (commandPaletteOpen) {
+        event.preventDefault()
+        if (!event.repeat) setCommandPaletteOpen((open) => !open)
+        return
+      }
       if (event.target instanceof Element && event.target.closest('form, [contenteditable="true"]')) return
-      // A passphrase (or any other non-palette) dialog blocks Ctrl/Cmd+K, but the
-      // palette is itself a <dialog>, so exclude it to keep toggle-close working.
+      // A passphrase (or any other non-palette) dialog blocks opening the palette.
       if (passphraseDialogOpen) return
       const hasBlockingDialog = Array.from(document.querySelectorAll('dialog[open]')).some((dialog) => !dialog.classList.contains('command-palette'))
       if (hasBlockingDialog) return
-      if (!commandPaletteOpen && !canSearch) return
+      if (!canSearch) return
       event.preventDefault()
       if (!event.repeat) setCommandPaletteOpen((open) => !open)
     }

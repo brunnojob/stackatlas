@@ -42,7 +42,11 @@ function validatedResources(resources: Resource[]) {
 export function replaceWorkspace({ resources, currency }: { resources: Resource[]; currency?: Currency }, onlyIfEmpty = false) {
   const validated = validatedResources(resources)
   return db.transaction('rw', db.workspace, db.reminders, async () => {
-    const workspace = await readWorkspace()
+    // Read directly in this transaction (not via the readWorkspace helper) so
+    // the emptiness check and the put stay in the same read-write transaction:
+    // a concurrent write queued meanwhile either commits before this read (and
+    // is seen here) or waits until after the replacement commits.
+    const workspace = await db.workspace.get('workspace')
     if (onlyIfEmpty && workspace?.resources.length) return false
     await db.workspace.put({ id: 'workspace', resources: validated, currency: currency ?? workspace?.currency ?? defaultCurrency })
     await db.reminders.clear()
