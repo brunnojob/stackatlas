@@ -33,6 +33,19 @@ const repositorySchema = z.string().trim().max(500).refine((value) => {
   }
 }, 'Use an HTTP or HTTPS repository URL without credentials, query parameters, or a fragment.')
 
+/** Accept only credential-free HTTPS endpoints: no user info, query, or fragment. */
+export function endpointUrl(value: string | undefined | null) {
+  if (!value) return null
+  try {
+    const url = new URL(value)
+    return url.protocol === 'https:' && !url.username && !url.password && !url.search && !url.hash ? url : null
+  } catch {
+    return null
+  }
+}
+
+const endpointSchema = z.string().trim().max(500).refine((value) => !value || endpointUrl(value) !== null, 'Use an HTTPS URL without credentials, query parameters, or a fragment.')
+
 const domainSchema = z.strictObject({
   ...commonFields,
   kind: z.literal('domain'),
@@ -88,6 +101,14 @@ const serviceSchema = z.strictObject({
   environment: z.enum(environments),
   status: z.enum(databaseStatuses),
   subscriptionIds: linkIds,
+  url: endpointSchema.optional(),
+}).transform((service) => {
+  // Omit an unused endpoint so saved/exported records stay importable by
+  // readers that do not know the `url` field (pre-endpoint backups).
+  if (service.url) return service
+  const rest = { ...service }
+  delete rest.url
+  return rest
 })
 
 export const resourceSchema = z.discriminatedUnion('kind', [domainSchema, projectSchema, databaseSchema, serviceSchema, subscriptionSchema])
@@ -179,6 +200,14 @@ export function makeResource(kind: ResourceKind, today: string): Resource {
     case 'service': return { ...common, kind, serviceType: 'Worker', environment: 'Staging', status: 'Healthy', subscriptionIds: [] }
     case 'subscription': return { ...common, kind, provider: '', cycle: 'Monthly', amount: 0, billsOn: today }
   }
+}
+
+/** Omit an empty endpoint field so exported records stay compatible with readers that do not know `url`. */
+export function stripEmptyEndpoint(resource: Resource): Resource {
+  if (resource.kind !== 'service' || resource.url) return resource
+  const rest = { ...resource }
+  delete rest.url
+  return rest
 }
 
 export function projectLinks(project: Project, resources: Resource[]) {

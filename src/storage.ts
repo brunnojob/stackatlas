@@ -1,5 +1,5 @@
 import Dexie, { type Table } from 'dexie'
-import { currencySchema, defaultCurrency, exportSchema, isRenewal, type Currency, type Database, type Domain, type Project, type Resource, type Service } from './model'
+import { currencySchema, defaultCurrency, exportSchema, isRenewal, stripEmptyEndpoint, type Currency, type Database, type Domain, type Project, type Resource, type Service } from './model'
 import { copyProjectStack } from './projectCopy'
 
 interface Workspace {
@@ -36,7 +36,7 @@ function validatedResources(resources: Resource[]) {
     version: 1,
     exportedAt: new Date().toISOString(),
     resources,
-  }).resources
+  }).resources.map(stripEmptyEndpoint)
 }
 
 export function replaceWorkspace({ resources, currency }: { resources: Resource[]; currency?: Currency }, onlyIfEmpty = false) {
@@ -172,7 +172,7 @@ export function deleteResource(id: string) {
         case 'subscription': return resource
       }
     })
-    await db.workspace.put({ ...workspace, resources })
+    await db.workspace.put({ ...workspace, resources: resources.map(stripEmptyEndpoint) })
   })
 }
 
