@@ -1,5 +1,5 @@
 import Dexie, { type Table } from 'dexie'
-import { currencySchema, defaultCurrency, exportSchema, isRenewal, type Currency, type Database, type Domain, type Project, type Resource, type Service } from './model'
+import { currencySchema, defaultCurrency, exportSchema, isRenewal, stripEmptyEndpoint, type Currency, type Database, type Domain, type Project, type Resource, type Service } from './model'
 import { copyProjectStack } from './projectCopy'
 
 interface Workspace {
@@ -36,13 +36,17 @@ function validatedResources(resources: Resource[]) {
     version: 1,
     exportedAt: new Date().toISOString(),
     resources,
-  }).resources
+  }).resources.map(stripEmptyEndpoint)
 }
 
 export function replaceWorkspace({ resources, currency }: { resources: Resource[]; currency?: Currency }, onlyIfEmpty = false) {
   const validated = validatedResources(resources)
   return db.transaction('rw', db.workspace, db.reminders, async () => {
-    const workspace = await readWorkspace()
+    // Read directly in this transaction (not via the readWorkspace helper) so
+    // the emptiness check and the put stay in the same read-write transaction:
+    // a concurrent write queued meanwhile either commits before this read (and
+    // is seen here) or waits until after the replacement commits.
+    const workspace = await db.workspace.get('workspace')
     if (onlyIfEmpty && workspace?.resources.length) return false
     await db.workspace.put({ id: 'workspace', resources: validated, currency: currency ?? workspace?.currency ?? defaultCurrency })
     await db.reminders.clear()
@@ -168,7 +172,7 @@ export function deleteResource(id: string) {
         case 'subscription': return resource
       }
     })
-    await db.workspace.put({ ...workspace, resources })
+    await db.workspace.put({ ...workspace, resources: resources.map(stripEmptyEndpoint) })
   })
 }
 
