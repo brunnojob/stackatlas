@@ -1,4 +1,4 @@
-import { resourceNameLimit, type Database, type Project, type Resource, type Service } from './model'
+import { resourceNameLimit, shortTextLimit, type Database, type Project, type Resource, type Service } from './model'
 
 export const infrastructureFileLimit = 1024 * 1024
 export const infrastructureNodeLimit = 100
@@ -186,6 +186,25 @@ function checkSize(text: string) {
   if (new TextEncoder().encode(text).byteLength > infrastructureFileLimit) throw new InfrastructureImportError('file-size')
 }
 
+/**
+ * Join stack labels within the project schema's short-text limit, so the
+ * preview only ever shows a stack value that saving will accept. Labels that
+ * do not fit are summarized as "+ more" instead of failing the save.
+ */
+function stackLabel(labels: string[]): string {
+  const unique = [...new Set(labels)]
+  const joined = unique.join(' + ')
+  if (joined.length <= shortTextLimit) return joined
+  const suffix = ' + more'
+  const kept: string[] = []
+  for (const label of unique) {
+    const candidate = [...kept, label].join(' + ')
+    if (candidate.length + suffix.length > shortTextLimit) break
+    kept.push(label)
+  }
+  return kept.length ? `${kept.join(' + ')}${suffix}` : 'Node.js'
+}
+
 /** Read dependency names only; scripts, versions and registry URLs are never copied. */
 export function parsePackageJson(text: string): Detected {
   checkSize(text)
@@ -204,7 +223,7 @@ export function parsePackageJson(text: string): Detected {
   if (!stack.length && !nodes.length) throw new InfrastructureImportError('empty')
   const rawName = typeof pkg.name === 'string' ? pkg.name.replace(/^@[^/]+\//, '') : ''
   const projectName = name(rawName, /^[a-zA-Z0-9][a-zA-Z0-9._-]*$/)
-  return { stack: stack.length ? [...new Set(stack)].join(' + ') : 'Node.js', nodes, projectName }
+  return { stack: stack.length ? stackLabel(stack) : 'Node.js', nodes, projectName }
 }
 
 /** Read key names only: each line is cut at the first `=` and the value is discarded unread. */

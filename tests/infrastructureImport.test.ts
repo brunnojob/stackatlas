@@ -152,6 +152,26 @@ test('package.json detection shows ORMs in the stack and reserves database nodes
   assert.deepEqual(ormOnly.nodes, [])
 })
 
+test('package.json detection keeps the stack label within the saved-project limit', () => {
+  // Enough recognized dependencies that joining every label would exceed the
+  // 160-character stack limit: the preview must still show a stack value that
+  // saving accepts, instead of failing only when the import is saved.
+  const detected = parsePackageJson(JSON.stringify({
+    name: 'kitchen-sink',
+    dependencies: {
+      next: '15.0.0', react: '19.0.0', vue: '3.0.0', nuxt: '3.0.0', '@angular/core': '19.0.0',
+      svelte: '5.0.0', '@sveltejs/kit': '2.0.0', express: '4.0.0', fastify: '5.0.0',
+      '@nestjs/core': '11.0.0', hono: '4.0.0', astro: '5.0.0', remix: '2.0.0',
+      'react-native': '0.79.0', electron: '35.0.0', vite: '6.0.0', typescript: '5.0.0',
+      prisma: '6.0.0', 'drizzle-orm': '0.44.0', pg: '8.0.0',
+    },
+  }))
+  assert.ok(detected.stack.length <= 160, `stack label is ${detected.stack.length} characters`)
+  assert.ok(detected.stack.endsWith(' + more'))
+  const resources = makeInfrastructureResources(detected.nodes, detected.projectName!, detected.stack, 'Local')
+  assert.ok(exportSchema.safeParse({ format: 'stackatlas', version: 1, exportedAt: new Date().toISOString(), resources }).success)
+})
+
 test('.env.example detection reads key names only and never values', () => {
   const detected = parseEnvExample([
     '# copy to .env',
