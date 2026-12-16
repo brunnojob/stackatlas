@@ -255,14 +255,16 @@ function WorkspaceApp({ query }: { query: WorkspaceQuery | undefined }) {
     try {
       if (!await replaceWorkspace(replacement, Boolean(confirmIfNotEmpty))) {
         confirmIfNotEmpty?.()
-        return
+        return false
       }
       setSelection(null)
       setViewFocus(null)
       setConfirmation((current) => { current?.after?.(); return null })
       setToast({ message })
+      return true
     } catch {
       setToast({ message: 'The browser could not update this workspace.', error: true })
+      return false
     } finally {
       setBusy(false)
     }
@@ -424,14 +426,16 @@ function WorkspaceApp({ query }: { query: WorkspaceQuery | undefined }) {
     setView('projects')
   }
 
-  function importSnapshot() {
+  async function importSnapshot() {
     if (!snapshotPreview || busy) return
     const replacement = { resources: snapshotPreview.resources, currency: snapshotPreview.currency }
-    if (resources.length) {
-      setConfirmation({ title: 'Import this snapshot?', detail: 'This snapshot will replace your saved workspace with {count} resources in {currency}.', label: 'Import snapshot', replacement, message: 'Workspace imported', after: dismissSnapshot })
-    } else {
-      void replace(replacement, 'Workspace imported').then(dismissSnapshot)
-    }
+    // No pre-read of the rendered resources: like JSON import, replaceWorkspace
+    // re-checks emptiness inside its read-write transaction, so data saved
+    // after the preview opened (before the view reflects it) is kept intact
+    // and surfaced via the confirmation callback instead of being replaced
+    // without asking. The preview is dismissed only once the import lands.
+    const imported = await replace(replacement, 'Workspace imported', () => setConfirmation({ title: 'Import this snapshot?', detail: 'This snapshot will replace your saved workspace with {count} resources in {currency}.', label: 'Import snapshot', replacement, message: 'Workspace imported', after: dismissSnapshot }))
+    if (imported) dismissSnapshot()
   }
 
   function toggleReminders() {
