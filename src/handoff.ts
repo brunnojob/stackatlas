@@ -35,6 +35,31 @@ export function formatHandoff(project: Project, resources: Resource[], today: st
   return lines.join('\n')
 }
 
+const HOSTING_PROVIDER_PATTERN = new RegExp(
+  '(?:^|[^a-z0-9])('
+  + [
+    'vercel', 'netlify', 'fly\\.io', 'flyio', 'railway', 'render', 'heroku',
+    'koyeb', 'coolify', 'dokku', 'caprover', 'hetzner', 'digitalocean',
+    'digital ocean', 'linode', 'vultr', 'ovh', 'ovhcloud', 'scaleway',
+    'aws', 'amazon web services', 'ec2', 'ecs', 'eks', 'lightsail', 'amplify',
+    'google cloud', 'gcp', 'cloud run', 'app engine', 'azure',
+    'cloudflare pages', 'cloudflare workers', 'deno deploy', 'pythonanywhere',
+    'oracle cloud', 'contabo', 'upcloud', 'hostinger', 'siteground',
+    'bluehost', 'dreamhost', 'zeabur', 'northflank', 'replit', 'glitch',
+    'cpanel', 'plesk',
+  ].join('|')
+  + ')(?:$|[^a-z0-9])',
+  'i',
+)
+
+const HOSTING_DESCRIPTOR_PATTERN = /(?:^|[^a-z0-9])(hosting|hospedagem|self[- ]hosted|auto[- ]?hospedad[oa]|vps|compute|homelab|home server|dedicated server)(?:$|[^a-z0-9])/i
+
+export function isHostingSubscription(subscription: { provider?: string; name?: string }): boolean {
+  const combined = `${subscription.provider ?? ''} ${subscription.name ?? ''}`.trim()
+  if (!combined) return false
+  return HOSTING_PROVIDER_PATTERN.test(combined) || HOSTING_DESCRIPTOR_PATTERN.test(combined)
+}
+
 export type ProjectMarkdownOptions = {
   showCost?: boolean
   showDomains?: boolean
@@ -135,10 +160,10 @@ export function formatProjectMarkdown(
   const visibleServices = services.filter((s) => showPaused || !isPausedStatus(s.status))
   const visibleDatabases = databases
 
-  // Hosting information, when present, comes from linked subscriptions
-  // (the provider/name that hosts the project, as used by the presets) or
-  // from a hosting value carried on the project itself. The repository URL
-  // is reported separately below and is never presented as hosting.
+  // Confirmed hosting information comes from explicit hosting fields or from
+  // linked subscriptions whose provider/name identifies an actual hosting or
+  // compute provider (not unrelated SaaS such as transactional email).
+  // The repository URL is reported separately below and is never hosting.
   const hostingValues: string[] = []
   const pushHosting = (value: string | undefined) => {
     const text = value?.trim()
@@ -155,6 +180,16 @@ export function formatProjectMarkdown(
       else pushHostingValue(entry.hosting)
     }
   }
+  const pushHostingSubscription = (found: Resource | undefined) => {
+    if (!found || found.kind !== 'subscription') return
+    const rawProvider = (found.provider ?? '').trim()
+    const rawName = (found.name ?? '').trim()
+    const provider = displayChoice(rawProvider, tr).trim()
+    const name = displayChoice(rawName, tr).trim()
+    if (!isHostingSubscription({ provider: rawProvider, name: rawName })
+      && !isHostingSubscription({ provider, name })) return
+    pushHosting(provider && name && provider !== name ? `${provider} (${name})` : provider || name)
+  }
   const projectRecord = project as Project & { hosting?: unknown; hostingProvider?: unknown }
   pushHostingValue(projectRecord.hosting)
   pushHostingValue(projectRecord.hostingProvider)
@@ -163,23 +198,14 @@ export function formatProjectMarkdown(
     for (const id of resource.subscriptionIds ?? []) hostingSubscriptionIds.add(id)
   }
   for (const id of hostingSubscriptionIds) {
-    const found = resources.find((r) => r.id === id)
-    if (!found || found.kind !== 'subscription') continue
-    const provider = displayChoice(found.provider ?? '', tr).trim()
-    const name = displayChoice(found.name ?? '', tr).trim()
-    pushHosting(provider && name && provider !== name ? `${provider} (${name})` : provider || name)
+    pushHostingSubscription(resources.find((r) => r.id === id))
   }
   // Any other explicit hosting information carried on a linked resource, or
-  // a subscription linked from a linked domain, is reported the same way.
-  // Canonical resources carry neither, so this never invents a Hosting row.
+  // a confirmed hosting subscription linked from a linked domain.
   for (const resource of links) pushHostingValue((resource as { hosting?: unknown }).hosting)
   for (const domain of domains) {
     for (const id of (domain as { subscriptionIds?: string[] }).subscriptionIds ?? []) {
-      const found = resources.find((r) => r.id === id)
-      if (!found || found.kind !== 'subscription') continue
-      const provider = displayChoice(found.provider ?? '', tr).trim()
-      const name = displayChoice(found.name ?? '', tr).trim()
-      pushHosting(provider && name && provider !== name ? `${provider} (${name})` : provider || name)
+      pushHostingSubscription(resources.find((r) => r.id === id))
     }
   }
   const hosting = hostingValues.join(', ')
