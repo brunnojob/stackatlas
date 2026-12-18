@@ -1,11 +1,12 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState, type ChangeEvent } from 'react'
 import { useLiveQuery } from 'dexie-react-hooks'
-import { ArrowDownToLine, ArrowUpRight, ArrowUpToLine, CalendarDays, Check, ChevronDown, ChevronRight, Database, FlaskConical, FolderKanban, HardDrive, Keyboard, Languages, Network, Plus, RotateCcw, Search, SunMoon } from 'lucide-react'
+import { ArrowDownToLine, ArrowUpRight, ArrowUpToLine, CalendarDays, Check, ChevronDown, ChevronRight, Database, FlaskConical, FolderKanban, HardDrive, Keyboard, Languages, Link2, Network, Plus, RotateCcw, Search, SunMoon } from 'lucide-react'
 import { appendWorkspaceResources, deleteResource, duplicateProject, initializeWorkspace, readWorkspace, replaceWorkspace, saveResource, setWorkspaceCurrency } from './storage'
 import { defaultCurrency, kindLabels, localDate, makeResource, resourceKinds, type Currency, type Project, type Resource, type ResourceKind } from './model'
 import { makeDemo } from './demo'
 import { makePreset, presets } from './presets'
 import { describeBackupError, EncryptedBackupError, exportWorkspace, exportWorkspaceEncrypted, readBackup, readBackupFile, type EncryptedBackup } from './files'
+import { decodeSnapshot, encodeSnapshot, SnapshotTooLargeError, snapshotFromHash, snapshotUrl, type Snapshot } from './snapshot'
 import { checkReminders } from './reminders'
 import type { Language, Message } from './i18n'
 import { PreferencesProvider, themes, usePreferences } from './preferences'
@@ -110,7 +111,8 @@ function WorkspaceApp({ query }: { query: WorkspaceQuery | undefined }) {
   const [selection, setSelection] = useState<{ resource: Resource; existing: boolean } | null>(null)
   const [quickLog, setQuickLog] = useState<Project | null>(null)
   const [viewFocus, setViewFocus] = useState<{ view: 'topology' | 'projects'; id: string } | null>(null)
-  const [confirmation, setConfirmation] = useState<{ title: Message; detail: Message; label: Message; replacement: WorkspaceReplacement; message: Message; destructive?: boolean } | null>(null)
+  const [confirmation, setConfirmation] = useState<{ title: Message; detail: Message; label: Message; replacement: WorkspaceReplacement; message: Message; destructive?: boolean; after?: () => void } | null>(null)
+  const [snapshotPreview, setSnapshotPreview] = useState<Snapshot | null>(null)
   const [toast, setToast] = useState<{ message: Message; error?: boolean; backupError?: unknown } | null>(null)
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false)
   const [expiringRenewalsOnly, setExpiringRenewalsOnly] = useState(false)
@@ -142,6 +144,20 @@ function WorkspaceApp({ query }: { query: WorkspaceQuery | undefined }) {
     const syncView = () => { setView(getView()); window.scrollTo(0, 0) }
     window.addEventListener('hashchange', syncView)
     return () => window.removeEventListener('hashchange', syncView)
+  }, [])
+
+  useEffect(() => {
+    let cancelled = false
+    const openSnapshot = () => {
+      const payload = snapshotFromHash(window.location.hash)
+      if (!payload) return
+      decodeSnapshot(payload)
+        .then((snapshot) => { if (!cancelled) setSnapshotPreview(snapshot) })
+        .catch(() => { if (!cancelled) setToast({ message: 'This snapshot link could not be opened.', error: true }) })
+    }
+    openSnapshot()
+    window.addEventListener('hashchange', openSnapshot)
+    return () => { cancelled = true; window.removeEventListener('hashchange', openSnapshot) }
   }, [])
 
   useEffect(() => {
@@ -239,14 +255,16 @@ function WorkspaceApp({ query }: { query: WorkspaceQuery | undefined }) {
     try {
       if (!await replaceWorkspace(replacement, Boolean(confirmIfNotEmpty))) {
         confirmIfNotEmpty?.()
-        return
+        return false
       }
       setSelection(null)
       setViewFocus(null)
-      setConfirmation(null)
+      setConfirmation((current) => { current?.after?.(); return null })
       setToast({ message })
+      return true
     } catch {
       setToast({ message: 'The browser could not update this workspace.', error: true })
+      return false
     } finally {
       setBusy(false)
     }
@@ -386,6 +404,40 @@ function WorkspaceApp({ query }: { query: WorkspaceQuery | undefined }) {
     }
   }
 
+  async function copyShareableLink() {
+    if (!ready || busy) return
+    try {
+      const payload = await encodeSnapshot(resources, currency)
+      await navigator.clipboard.writeText(snapshotUrl(payload))
+      setToast({ message: 'Shareable link copied' })
+    } catch (error) {
+      setToast({
+        message: error instanceof SnapshotTooLargeError
+          ? 'This workspace is too large to share as a link. Export JSON instead.'
+          : 'The browser could not copy the shareable link.',
+        error: true,
+      })
+    }
+  }
+
+  function dismissSnapshot() {
+    setSnapshotPreview(null)
+    window.history.replaceState(null, '', '#projects')
+    setView('projects')
+  }
+
+  async function importSnapshot() {
+    if (!snapshotPreview || busy) return
+    const replacement = { resources: snapshotPreview.resources, currency: snapshotPreview.currency }
+    // No pre-read of the rendered resources: like JSON import, replaceWorkspace
+    // re-checks emptiness inside its read-write transaction, so data saved
+    // after the preview opened (before the view reflects it) is kept intact
+    // and surfaced via the confirmation callback instead of being replaced
+    // without asking. The preview is dismissed only once the import lands.
+    const imported = await replace(replacement, 'Workspace imported', () => setConfirmation({ title: 'Import this snapshot?', detail: 'This snapshot will replace your saved workspace with {count} resources in {currency}.', label: 'Import snapshot', replacement, message: 'Workspace imported', after: dismissSnapshot }))
+    if (imported) dismissSnapshot()
+  }
+
   function toggleReminders() {
     const enabled = !remindersEnabledRef.current
     remindersEnabledRef.current = enabled
@@ -517,6 +569,7 @@ function WorkspaceApp({ query }: { query: WorkspaceQuery | undefined }) {
             <button className="button" type="button" disabled={!ready || busy} onClick={() => setShowTemplates(true)}>{t('Workspace templates')}</button>
             <button className="button demo-button" type="button" disabled={!ready || busy} onClick={loadDemo}><FlaskConical size={15} />{t('Load Demo Stack')}</button>
             <button className="button" type="button" disabled={!ready || busy} onClick={() => { exportWorkspace(resources, currency); setToast({ message: 'Workspace exported' }) }}><ArrowDownToLine size={15} />{t('Export JSON')}</button>
+            <button className="button" type="button" disabled={!ready || busy} onClick={() => void copyShareableLink()}><Link2 size={15} />{t('Copy shareable link')}</button>
             <button className="button" type="button" disabled={!ready || busy} onClick={() => { setEncryptExport(true); setPassphrase(''); setPassphraseConfirm(''); setPassphraseError(null) }}>{t('Export encrypted JSON')}</button>
             <button className="button" type="button" disabled={!ready || busy} onClick={() => input.current?.click()}><ArrowUpToLine size={15} />{t('Import JSON')}</button>
             <input ref={input} className="hidden" type="file" accept=".json,application/json" aria-label={t('Choose JSON backup')} onChange={(event) => void importFile(event)} />
@@ -535,6 +588,18 @@ function WorkspaceApp({ query }: { query: WorkspaceQuery | undefined }) {
               ? <button type="button" className="button primary" onClick={() => create(view === 'projects' ? 'project' : 'database')}><Plus size={17} />{t(view === 'projects' ? 'Add project' : 'Add database')}</button>
               : <AddMenu create={create} />)}
           </header>
+          {ready && snapshotPreview && <section className="panel notice snapshot-banner" role="status" aria-label={t('Shared snapshot')}>
+            <div>
+              <strong>{t('Shared snapshot')}</strong>
+              <p>{t('This link contains {count} resources in {currency}. Preview it here first — nothing is saved until you import it.', { count: snapshotPreview.resources.length, currency: snapshotPreview.currency })}</p>
+              {snapshotPreview.resources.some((resource) => resource.kind === 'project') &&
+                <p>{snapshotPreview.resources.filter((resource) => resource.kind === 'project').map((resource) => resource.name).join(' · ')}</p>}
+            </div>
+            <div className="confirm-actions">
+              <button type="button" className="button" disabled={busy} onClick={dismissSnapshot}>{t('Dismiss')}</button>
+              <button type="button" className="button primary" disabled={busy} onClick={importSnapshot}>{t('Import into workspace')}</button>
+            </div>
+          </section>}
           {!ready && !query?.error && !initializationError && <div className="panel notice" role="status">{t('Opening browser storage…')}</div>}
           {!ready && (query?.error || initializationError) && <div className="panel notice" role="alert">{t('IndexedDB could not open. Check your browser’s site storage settings and reload.')}</div>}
           {ready && view === 'topology' && <>
