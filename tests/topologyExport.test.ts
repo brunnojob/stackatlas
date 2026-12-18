@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { canExportPng, defaultExportPadding, exportPadding, makeTopologyMermaid, makeTopologySvg, maxExportPadding, type ExportNode, type MermaidNode } from '../src/topologyExport'
+import { autoLayout, withPositions } from '../src/layout'
 
 const palette = {
   canvas: '#abcdef', surface: '#111111', border: '#222222', text: '#333333', muted: '#444444',
@@ -60,6 +61,20 @@ test('backward edges expand the fitted bounds instead of clipping the route', ()
   assert.ok(result)
   assert.equal(result.width, 495)
   assert.equal(result.height, 100)
+})
+
+test('image export keeps valid coordinates for IDs like constructor and __proto__', () => {
+  const ids = ['constructor', '__proto__', 'a']
+  const edges = [{ source: 'constructor', target: '__proto__' }, { source: '__proto__', target: 'a' }]
+  const positions = autoLayout(ids.map((id) => ({ id })), edges, { direction: 'TB' })
+  const positioned = withPositions(ids.map((id) => ({ id, position: { x: 0, y: 0 } })), positions)
+  const result = makeTopologySvg(positioned.map((entry) => node(entry.id, entry.position.x, entry.position.y)), edges, palette, { padding: 0 })
+  assert.ok(result)
+  assert.ok(!result.svg.includes('NaN'))
+  assert.match(result.svg, /translate\(0 264\)/)
+  assert.equal((result.svg.match(/marker-end=/g) ?? []).length, 2)
+  assert.match(result.svg, /<title>Project constructor<\/title>/)
+  assert.match(result.svg, /<title>Project __proto__<\/title>/)
 })
 
 test('PNG export limits account for the chosen 2x or 3x scale', () => {
