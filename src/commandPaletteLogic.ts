@@ -9,7 +9,7 @@ export type SearchableItem = {
 const FIELD_PENALTY = 40
 
 function normalizeValue(value: string): string {
-  return value.trim().toLocaleLowerCase()
+  return value.trim().toLocaleLowerCase().normalize('NFC')
 }
 
 export function fuzzyScore(value: string, query: string): number | null {
@@ -62,7 +62,7 @@ function matchTier(item: SearchableItem, query: string): number {
 }
 
 export function rankItems<T extends SearchableItem>(items: T[], query: string): T[] {
-  const normalized = query.trim().toLocaleLowerCase()
+  const normalized = normalizeValue(query)
   if (!normalized) return items
 
   const matches: { item: T; score: number; tier: number; order: number }[] = []

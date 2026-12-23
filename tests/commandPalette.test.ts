@@ -93,3 +93,25 @@ test('actions stay reachable with ArrowDown after an exact project match', () =>
 test('Escape closes the palette even when there are no results', () => {
   assert.deepEqual(resolvePaletteKey('Escape', { items: [], activeIndex: 0 }), { type: 'close' })
 })
+
+test('a decomposed project name still beats the matching Portuguese action', () => {
+  const name = 'Filtrar vencimentos próximos'
+  const action = { ...exportAction, name, category: 'Actions' }
+  const project = { ...exportProject, name: name.normalize('NFD'), category: 'Execution Queue' }
+  for (const query of [name, project.name]) {
+    const ranked = rankItems([action, project], query)
+    assert.deepEqual(ranked, [project, action])
+    assert.deepEqual(resolvePaletteKey('Enter', { items: ranked, activeIndex: 0 }), {
+      type: 'select',
+      item: project,
+    })
+  }
+})
+
+test('a decomposed query keeps exact matches ahead of prefixes without removing accents', () => {
+  const exact = { ...exportProject, name: 'Produção' }
+  const prefix = { ...exportProject, name: 'Produção API' }
+  const plain = { ...exportProject, name: 'Producao' }
+  const ranked = rankItems([prefix, plain, exact], ' PRODUÇÃO '.normalize('NFD'))
+  assert.deepEqual(ranked, [exact, prefix])
+})
