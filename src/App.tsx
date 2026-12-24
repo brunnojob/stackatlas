@@ -225,6 +225,7 @@ function WorkspaceApp({ query }: { query: WorkspaceQuery | undefined }) {
         confirmIfNotEmpty?.()
         return
       }
+      setLayoutHistory(createHistory(new Map()))
       setSelection(null)
       setViewFocus(null)
       setConfirmation(null)
