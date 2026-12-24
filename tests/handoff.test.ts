@@ -105,3 +105,30 @@ test('hides Paused services when showPaused is false while keeping Critical serv
   assert.doesNotMatch(md, /batch-worker/)
   assert.match(md, /billing-api/)
 })
+
+test('requires a hosting service for multipurpose cloud subscriptions and still lists their costs', () => {
+  const cloudServices = [
+    { id: 'aws-ses', provider: 'AWS', name: 'SES (Transactional email)' },
+    { id: 'azure-comm', provider: 'Azure', name: 'Communication Services' },
+    { id: 'gcp-bigquery', provider: 'Google Cloud', name: 'BigQuery' },
+    { id: 'aws-ec2', provider: 'AWS', name: 'EC2 (App worker)' },
+    { id: 'azure-app', provider: 'Azure', name: 'App Service' },
+    { id: 'gcp-run', provider: 'GCP', name: 'Cloud Run' },
+  ]
+  const subscriptions: Resource[] = cloudServices.map((service) => ({
+    ...service, kind: 'subscription', cycle: 'Monthly', amount: 10, billsOn: '2027-01-01', notes: '',
+  }))
+  const withoutHosting = baseProject({ subscriptionIds: cloudServices.slice(0, 3).map(({ id }) => id) })
+  const emailSummary = formatProjectMarkdown(withoutHosting, [withoutHosting, ...subscriptions], today, 'en', t)
+  assert.doesNotMatch(emailSummary, /^\| Hosting \|/m)
+
+  const project = baseProject({ subscriptionIds: cloudServices.map(({ id }) => id) })
+  const markdown = formatProjectMarkdown(project, [project, ...subscriptions], today, 'en', t)
+  const hostingRow = markdown.split('\n').find((line) => line.startsWith('| Hosting |')) ?? ''
+  assert.match(hostingRow, /EC2.*App Service.*Cloud Run/)
+  assert.doesNotMatch(hostingRow, /SES|Communication Services|BigQuery/)
+  const costs = markdown.split('### Cost Estimates')[1] ?? ''
+  assert.match(costs, /SES \(Transactional email\)/)
+  assert.match(costs, /Communication Services/)
+  assert.match(costs, /BigQuery/)
+})
