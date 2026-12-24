@@ -1,6 +1,7 @@
-import { useEffect, useRef } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { ArrowUpRight, ClipboardCopy, Copy, Crosshair, FolderKanban, GitBranch, Layers3, Plus, Zap } from 'lucide-react'
 import { demoText } from './demo'
+import type { ProjectMarkdownOptions } from './handoff'
 import { byRecentActivity, getStatus, projectLinks, type Project, type Resource } from './model'
 import { usePreferences } from './preferences'
 import { InlineContext, LastTouched } from './ProjectContext'
@@ -16,6 +17,7 @@ type QueueActions = {
   focusCanvas: (resource: Resource) => void
   logContext: (project: Project) => void
   copyHandoff: (project: Project) => void
+  copyMarkdown: (project: Project, options?: ProjectMarkdownOptions) => void
   duplicateProject: (project: Project) => void
   duplicateDisabled: boolean
 }
@@ -29,6 +31,9 @@ function ProjectCard({ project, resources, now, today, focus, actions }: {
   actions: QueueActions
 }) {
   const { t } = usePreferences()
+  const [showCost, setShowCost] = useState(true)
+  const [showDomains, setShowDomains] = useState(true)
+  const [showPaused, setShowPaused] = useState(true)
   const card = useRef<HTMLElement>(null)
   const links = projectLinks(project, resources)
   const latest = project.activity?.at(-1)
@@ -60,10 +65,16 @@ function ProjectCard({ project, resources, now, today, focus, actions }: {
         </button>
       })}</div> : <p>{t('No linked resources')}</p>}
     </div>
+    <div className="markdown-options">
+      <label className="checkbox-row" htmlFor={`markdown-cost-${project.id}`}><input id={`markdown-cost-${project.id}`} type="checkbox" checked={showCost} onChange={(event) => setShowCost(event.target.checked)} />{t('Show cost estimates')}</label>
+      <label className="checkbox-row" htmlFor={`markdown-domains-${project.id}`}><input id={`markdown-domains-${project.id}`} type="checkbox" checked={showDomains} onChange={(event) => setShowDomains(event.target.checked)} />{t('Show domains')}</label>
+      <label className="checkbox-row" htmlFor={`markdown-paused-${project.id}`}><input id={`markdown-paused-${project.id}`} type="checkbox" checked={showPaused} onChange={(event) => setShowPaused(event.target.checked)} />{t('Show paused services')}</label>
+    </div>
     <div className="project-actions">
       <button className="button primary" type="button" onClick={() => actions.logContext(project)}><Zap size={15} />{t('Quick log context')}</button>
       <button className="button" type="button" onClick={() => actions.focusCanvas(project)}><Crosshair size={15} />{t('Focus on canvas')}</button>
       <button className="button" type="button" onClick={() => actions.copyHandoff(project)}><ClipboardCopy size={15} />{t('Copy handoff note')}</button>
+      <button className="button" type="button" onClick={() => actions.copyMarkdown(project, { showCost, showDomains, showPaused })}><ClipboardCopy size={15} />{t('Copy as Markdown')}</button>
       <button className="button" type="button" disabled={actions.duplicateDisabled} onClick={() => actions.duplicateProject(project)}><Copy size={15} />{t('Duplicate')}</button>
     </div>
   </article>

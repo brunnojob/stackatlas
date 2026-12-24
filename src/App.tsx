@@ -13,7 +13,7 @@ import { PreferencesProvider, themes, usePreferences } from './preferences'
 import { Topology, type GraphMode } from './Topology'
 import { DatabaseMap, Renewals, TopologyStats, WorkspaceOverview } from './Screens'
 import { ExecutionQueue } from './ExecutionQueue'
-import { formatHandoff } from './handoff'
+import { formatHandoff, formatProjectMarkdown, type ProjectMarkdownOptions } from './handoff'
 import { QuickContext } from './ProjectContext'
 import { ResourceDrawer } from './ResourceDrawer'
 import { CloseButton, KindIcon, Modal } from './ui'
@@ -100,7 +100,7 @@ export default function App() {
 }
 
 function WorkspaceApp({ query }: { query: WorkspaceQuery | undefined }) {
-  const { t, theme, setTheme, language, setLanguage, currency } = usePreferences()
+  const { t, theme, setTheme, language, setLanguage, currency, money } = usePreferences()
   const [view, setView] = useState(getView)
   const [graphMode, setGraphMode] = useState(getGraphMode)
   const [now, setNow] = useState(Date.now)
@@ -515,6 +515,16 @@ function WorkspaceApp({ query }: { query: WorkspaceQuery | undefined }) {
     }
   }
 
+  async function copyMarkdown(project: Project, options?: ProjectMarkdownOptions) {
+    try {
+      const markdown = formatProjectMarkdown(project, resources, today, language, t, { ...options, currency, money })
+      await navigator.clipboard.writeText(markdown)
+      setToast({ message: 'Markdown copied', error: false })
+    } catch {
+      setToast({ message: 'The browser could not copy the markdown.', error: true })
+    }
+  }
+
   function finishLog(project: Project) {
     setQuickLog(null)
     setNow(Date.now())
@@ -620,7 +630,7 @@ function WorkspaceApp({ query }: { query: WorkspaceQuery | undefined }) {
             filterExpiring={expiringRenewalsOnly} clearExpiringFilter={() => setExpiringRenewalsOnly(false)} />}
           {ready && view === 'projects' && <ExecutionQueue resources={resources} today={today} now={now} create={() => create('project')}
             focusCanvas={focusCanvas} logContext={setQuickLog} copyHandoff={copyHandoff}
-            duplicateProject={handleDuplicateProject} duplicateDisabled={busy} focus={viewFocus?.view === 'projects' ? viewFocus : null}
+            copyMarkdown={copyMarkdown} duplicateProject={handleDuplicateProject} duplicateDisabled={busy} focus={viewFocus?.view === 'projects' ? viewFocus : null}
             loadStarterTemplate={() => setShowTemplates(true)} />}
           {ready && view === 'databases' && <DatabaseMap {...screenProps} create={create} />}
         </main>
