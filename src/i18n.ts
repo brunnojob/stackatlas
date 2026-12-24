@@ -296,6 +296,7 @@ const portuguese = {
   'Apply': 'Aplicar',
   'Confirm switch': 'Confirmar troca',
   'Applying {kind} will clear entered fields.': 'Aplicar {kind} limpará os campos preenchidos.',
+  'Remove credentials, query parameters and fragments from the resource name before saving.': 'Remova credenciais, parâmetros de consulta e fragmentos do nome do recurso antes de salvar.',
   'Quick search': 'Busca rápida',
   'Search': 'Buscar',
   'Search results': 'Resultados da busca',

@@ -231,16 +231,11 @@ const rules: PatternRule[] = [
   },
 ]
 
-function parseUrlSafely(rawInput: string): URL | null {
-  const normalized = rawInput.trim().toLowerCase()
-  if (!normalized || /\s/.test(normalized)) return null
+const urlScheme = /^[a-z][a-z0-9+.-]*:\/\//i
 
-  const withScheme = /^[a-z][a-z0-9+.-]*:\/\//.test(normalized)
-    ? normalized
-    : `http://${normalized}`
-
+function parseUrlSafely(input: string): URL | null {
   try {
-    const parsed = new URL(withScheme)
+    const parsed = new URL(urlScheme.test(input) ? input : `http://${input}`)
     if (!parsed.hostname) return null
     return parsed
   } catch {
@@ -248,12 +243,21 @@ function parseUrlSafely(rawInput: string): URL | null {
   }
 }
 
+export function hasSensitiveUrlName(rawInput: string): boolean {
+  const name = rawInput.trim()
+  const url = parseUrlSafely(name)
+  if (!url || !(url.username || url.password || url.search || url.hash)) return false
+  return urlScheme.test(name) || rules.some((rule) => rule.match(url))
+}
+
 /**
  * Pure client-side matcher that infers node category, provider badge, and StackAtlas colors
  * from a URL, hostname, or localhost:port endpoint without making any network requests.
  */
 export function inferNodeFromUrl(rawInput: string): InferredNode | null {
-  const parsed = parseUrlSafely(rawInput)
+  const input = rawInput.trim().toLowerCase()
+  if (!input || /\s/.test(input)) return null
+  const parsed = parseUrlSafely(input)
   if (!parsed) return null
 
   for (const rule of rules) {

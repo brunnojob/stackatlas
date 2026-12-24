@@ -2,7 +2,7 @@ import { cloneElement, useEffect, useId, useState, type FormEvent, type ReactEle
 import { ArrowUpRight, CalendarDays, ClipboardCopy, FolderKanban, Save, Sparkles, Trash2, Zap } from 'lucide-react'
 import { exportReminder } from './files'
 import { displayChoice, displayError } from './i18n'
-import { inferNodeFromUrl, type InferredNode } from './inferNodeFromUrl'
+import { hasSensitiveUrlName, inferNodeFromUrl, type InferredNode } from './inferNodeFromUrl'
 import { usePreferences } from './preferences'
 import { contextLimit, cycles, databaseStatuses, engines, environments, getStatus, isRenewal, kindLabels, makeResource, projectLinks, projectStatuses, resourceKinds, resourceSchema, serviceTypes, type Currency, type Project, type Resource, type ResourceKind } from './model'
 import { Badge, CloseButton, KindIcon, Modal, kindIcons } from './ui'
@@ -176,6 +176,10 @@ export function ResourceDrawer({ resource, existing, resources, today, now, clos
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     if (working) return
+    if (hasSensitiveUrlName(draft.name)) {
+      setError(t('Remove credentials, query parameters and fragments from the resource name before saving.'))
+      return
+    }
     const result = resourceSchema.safeParse(draft.kind === 'domain' ? { ...draft, name: draft.name.trim().toLowerCase() } : draft)
     if (!result.success) {
       const issue = result.error.issues[0]
