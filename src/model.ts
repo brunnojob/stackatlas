@@ -4,7 +4,8 @@ const dayMs = 86_400_000
 const idSchema = z.string().trim().regex(/^[a-zA-Z0-9_-]{1,100}$/)
 export const resourceNameLimit = 120
 const nameSchema = z.string().trim().min(1).max(resourceNameLimit)
-const shortText = z.string().trim().max(160)
+export const shortTextLimit = 160
+const shortText = z.string().trim().max(shortTextLimit)
 export const contextLimit = 3000
 const notesSchema = z.string().trim().max(contextLimit)
 const moneySchema = z.number().min(0).max(999_999_999)
@@ -32,6 +33,19 @@ const repositorySchema = z.string().trim().max(500).refine((value) => {
     return false
   }
 }, 'Use an HTTP or HTTPS repository URL without credentials, query parameters, or a fragment.')
+
+/** Accept only credential-free HTTPS endpoints: no user info, query, or fragment. */
+export function endpointUrl(value: string | undefined | null) {
+  if (!value) return null
+  try {
+    const url = new URL(value)
+    return url.protocol === 'https:' && !url.username && !url.password && !url.search && !url.hash ? url : null
+  } catch {
+    return null
+  }
+}
+
+const endpointSchema = z.string().trim().max(500).refine((value) => !value || endpointUrl(value) !== null, 'Use an HTTPS URL without credentials, query parameters, or a fragment.')
 
 const domainSchema = z.strictObject({
   ...commonFields,
@@ -88,6 +102,14 @@ const serviceSchema = z.strictObject({
   environment: z.enum(environments),
   status: z.enum(databaseStatuses),
   subscriptionIds: linkIds,
+  url: endpointSchema.optional(),
+}).transform((service) => {
+  // Omit an unused endpoint so saved/exported records stay importable by
+  // readers that do not know the `url` field (pre-endpoint backups).
+  if (service.url) return service
+  const rest = { ...service }
+  delete rest.url
+  return rest
 })
 
 export const resourceSchema = z.discriminatedUnion('kind', [domainSchema, projectSchema, databaseSchema, serviceSchema, subscriptionSchema])
@@ -179,6 +201,14 @@ export function makeResource(kind: ResourceKind, today: string): Resource {
     case 'service': return { ...common, kind, serviceType: 'Worker', environment: 'Staging', status: 'Healthy', subscriptionIds: [] }
     case 'subscription': return { ...common, kind, provider: '', cycle: 'Monthly', amount: 0, billsOn: today }
   }
+}
+
+/** Omit an empty endpoint field so exported records stay compatible with readers that do not know `url`. */
+export function stripEmptyEndpoint(resource: Resource): Resource {
+  if (resource.kind !== 'service' || resource.url) return resource
+  const rest = { ...resource }
+  delete rest.url
+  return rest
 }
 
 export function projectLinks(project: Project, resources: Resource[]) {

@@ -1,11 +1,14 @@
-import { memo, useEffect, useMemo, useRef } from 'react'
+import { memo, useEffect, useMemo, useRef, useState } from 'react'
 import { Background, BackgroundVariant, Handle, MarkerType, Position, ReactFlow, ReactFlowProvider, useReactFlow, useStore, type Edge, type Node, type NodeProps } from '@xyflow/react'
-import { ArrowUpRight, Copy, Crosshair, GitFork, List, Maximize, Minus, Network, Plus } from 'lucide-react'
+import { ArrowUpRight, ChevronDown, Copy, Crosshair, Download, GitFork, Layers3, List, Maximize, Minus, Network, Plus } from 'lucide-react'
 import { getStatus, kindLabels, resourceKinds, type Project, type Resource, type ResourceKind, type Status } from './model'
 import { Badge, EmptyState, KindIcon, kindIcons } from './ui'
-import { displayChoice, type Translator } from './i18n'
+import { EndpointHealth } from './EndpointHealth'
+import { displayChoice, type Message, type Translator } from './i18n'
 import { usePreferences } from './preferences'
 import { demoText } from './demo'
+import { downloadBlob } from './files'
+import { canExportPng, defaultExportPadding, makeTopologyMermaid, makeTopologyPng, makeTopologySvg, maxExportPadding, type MermaidDirection, type PngScale } from './topologyExport'
 
 export type GraphMode = 'graph' | 'list'
 
@@ -61,6 +64,7 @@ const GraphNode = memo(function GraphNode({ data }: NodeProps<ResourceNode>) {
         )}
       </div>
       <Badge status={status} />
+      <EndpointHealth resource={resource} />
       {nextStep && <div className="node-next-step" title={nextStep}>{nextStep}</div>}
       {outgoing && <Handle type="source" position={Position.Right} />}
     </div>
@@ -143,7 +147,7 @@ function GraphControls({ focus }: { focus: { id: string } | null }) {
   )
 }
 
-export function Topology({ resources, today, mode, setMode, inspect, create, duplicateProject, duplicateDisabled, focus, selectedId }: {
+export function Topology({ resources, today, mode, setMode, inspect, create, duplicateProject, duplicateDisabled, focus, selectedId, loadStarterTemplate }: {
   resources: Resource[]
   today: string
   mode: GraphMode
@@ -154,9 +158,25 @@ export function Topology({ resources, today, mode, setMode, inspect, create, dup
   duplicateDisabled: boolean
   focus: { id: string } | null
   selectedId?: string
+  loadStarterTemplate?: () => void
 }) {
-  const { t, theme } = usePreferences()
+  const { t, theme, money } = usePreferences()
+  const [exporting, setExporting] = useState(false)
+  const [exportError, setExportError] = useState<Message | null>(null)
+  const [exportPadding, setExportPadding] = useState(defaultExportPadding)
+  const [transparent, setTransparent] = useState(false)
+  const [pngScale, setPngScale] = useState<PngScale>(2)
+  const [mermaidDirection, setMermaidDirection] = useState<MermaidDirection>('LR')
+  const [exportNotice, setExportNotice] = useState<Message | null>(null)
+  const exportMenu = useRef<HTMLDetailsElement>(null)
   const { nodes, edges } = useMemo(() => buildTopology(resources, today, t), [resources, today, t])
+  useEffect(() => {
+    function closeOutside(event: PointerEvent) {
+      if (exportMenu.current?.open && event.target instanceof Node && !exportMenu.current.contains(event.target)) exportMenu.current.open = false
+    }
+    document.addEventListener('pointerdown', closeOutside)
+    return () => document.removeEventListener('pointerdown', closeOutside)
+  }, [])
   const selectedNodes = useMemo(() => {
     const duplicate = { run: duplicateProject, disabled: duplicateDisabled }
     return nodes.map((node) => ({
@@ -165,15 +185,83 @@ export function Topology({ resources, today, mode, setMode, inspect, create, dup
       data: node.data.resource.kind === 'project' ? { ...node.data, duplicate } : node.data,
     }))
   }, [nodes, selectedId, duplicateProject, duplicateDisabled])
+  async function copyMermaid() {
+    setExportError(null)
+    setExportNotice(null)
+    const diagram = makeTopologyMermaid(nodes.map(({ id, data: { resource } }) => ({ id, kind: resource.kind, name: resource.name })), edges, mermaidDirection)
+    if (!diagram) return
+    try {
+      await navigator.clipboard.writeText(diagram)
+      if (exportMenu.current) exportMenu.current.open = false
+      setExportNotice('Topology diagram copied to clipboard.')
+    } catch {
+      setExportError('The browser could not copy the topology diagram.')
+    }
+  }
+  async function exportImage(format: 'svg' | 'png') {
+    setExportError(null)
+    setExportNotice(null)
+    setExporting(true)
+    try {
+      const css = getComputedStyle(document.documentElement)
+      const readColor = (name: string) => css.getPropertyValue(`--${name}`).trim()
+      const kinds = Object.fromEntries(resourceKinds.map((kind) => [kind, { tone: readColor(`${kind}-tone`), edge: readColor(`${kind}-edge`) }])) as Parameters<typeof makeTopologySvg>[2]['kinds']
+      const graph = makeTopologySvg(nodes.map(({ id, position, data: { resource, status } }) => ({
+        id, ...position, kind: resource.kind, name: resource.name, subtitle: resourceSubtitle(resource, t, money), status: t(status),
+      })), edges, {
+        canvas: readColor('canvas'), surface: readColor('surface'), border: readColor('strong-border'),
+        text: readColor('text'), muted: readColor('muted'), kinds,
+      }, { padding: exportPadding, transparent })
+      if (!graph) return
+      if (exportMenu.current) exportMenu.current.open = false
+      const svg = new Blob([graph.svg], { type: 'image/svg+xml;charset=utf-8' })
+      if (format === 'png' && !canExportPng(graph.width, graph.height, pngScale)) {
+        setExportError('This graph is too large for PNG. Export SVG instead.')
+        return
+      }
+      const image = format === 'svg' ? svg : await makeTopologyPng(svg, graph.width, graph.height, pngScale)
+      downloadBlob(image, `stackatlas-topology.${format}`)
+    } catch {
+      setExportError('The topology image could not be exported.')
+    } finally {
+      setExporting(false)
+    }
+  }
+
   return (
     <section className="panel topology-panel" aria-labelledby="dependency-heading">
       <header className="panel-header topology-header">
         <div className="panel-heading"><Network size={17} aria-hidden /><h2 id="dependency-heading">{t('Dependency graph')}</h2><span className="panel-count mono">{t('{count} nodes', { count: nodes.length })} <span>·</span> {t('{count} links', { count: edges.length })}</span></div>
-        <div className="segmented" aria-label={t('Topology view')}>
-          <button type="button" aria-pressed={mode === 'graph'} onClick={() => setMode('graph')}><GitFork size={14} />{t('Graph')}</button>
-          <button type="button" aria-pressed={mode === 'list'} onClick={() => setMode('list')}><List size={15} />{t('List')}</button>
+        <div className="topology-actions">
+          {nodes.length > 0 && <details className="export-menu" ref={exportMenu} onKeyDown={(event) => {
+            if (event.key === 'Escape' && exportMenu.current?.open) {
+              exportMenu.current.open = false
+              exportMenu.current.querySelector('summary')?.focus()
+            }
+          }}>
+            <summary className="button" aria-label={t('Export diagram')}><Download size={15} aria-hidden />{t('Export')}<ChevronDown size={13} aria-hidden /></summary>
+            <div className="export-options" role="group" aria-label={t('Diagram export options')}>
+              <label className="export-field"><span>{t('Padding')}</span><input type="number" min={0} max={maxExportPadding} step={4} value={exportPadding} onChange={(event) => setExportPadding(Math.min(maxExportPadding, Math.max(0, Math.round(Number(event.target.value) || 0))))} /></label>
+              <label className="checkbox-row"><input type="checkbox" checked={transparent} onChange={(event) => setTransparent(event.target.checked)} />{t('Transparent background')}</label>
+              <label className="export-field"><span>{t('PNG scale')}</span><select value={pngScale} onChange={(event) => setPngScale(Number(event.target.value) as PngScale)}><option value={2}>2×</option><option value={3}>3×</option></select></label>
+              <div className="export-buttons">
+                <button type="button" className="button" disabled={exporting} onClick={() => void exportImage('svg')}>{t('Export SVG')}</button>
+                <button type="button" className="button" disabled={exporting} onClick={() => void exportImage('png')}>{t('Export PNG ({scale}×)', { scale: pngScale })}</button>
+              </div>
+              <label className="export-field"><span>{t('Mermaid direction')}</span><select value={mermaidDirection} onChange={(event) => setMermaidDirection(event.target.value as MermaidDirection)}><option value="LR">flowchart LR</option><option value="TD">graph TD</option></select></label>
+              <div className="export-buttons">
+                <button type="button" className="button export-wide" onClick={() => void copyMermaid()}>{t('Copy Mermaid')}</button>
+              </div>
+            </div>
+          </details>}
+          <div className="segmented" aria-label={t('Topology view')}>
+            <button type="button" aria-pressed={mode === 'graph'} onClick={() => setMode('graph')}><GitFork size={14} />{t('Graph')}</button>
+            <button type="button" aria-pressed={mode === 'list'} onClick={() => setMode('list')}><List size={15} />{t('List')}</button>
+          </div>
         </div>
       </header>
+      {exportError && <p className="topology-export-error" role="status">{t(exportError)}</p>}
+      {exportNotice && <p className="topology-export-notice" role="status">{t(exportNotice)}</p>}
       <div className="graph-legend" data-view={mode}>
         {resourceKinds.map((kind) => {
           const Icon = kindIcons[kind]
@@ -184,7 +272,10 @@ export function Topology({ resources, today, mode, setMode, inspect, create, dup
         <div className="graph-empty">
           <EmptyState icon={<Network size={25} />} title={t('Your topology starts here')}>
             <p>{t('Add a resource to begin mapping your infrastructure.')}</p>
-            <button type="button" className="button primary" onClick={() => create('domain')}><Plus size={15} />{t('Add a domain')}</button>
+            <div className="empty-actions">
+              <button type="button" className="button primary" onClick={() => create('domain')}><Plus size={15} />{t('Add a domain')}</button>
+              {loadStarterTemplate && <button type="button" className="button" onClick={loadStarterTemplate}><Layers3 size={15} />{t('Load Starter Template')}</button>}
+            </div>
           </EmptyState>
         </div>
       )}
