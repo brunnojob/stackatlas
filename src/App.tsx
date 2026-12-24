@@ -11,6 +11,8 @@ import { checkReminders } from './reminders'
 import type { Language, Message } from './i18n'
 import { PreferencesProvider, themes, usePreferences } from './preferences'
 import { Topology, type GraphMode } from './Topology'
+import { createHistory } from './history'
+import type { PositionMap } from './layout'
 import { DatabaseMap, Renewals, TopologyStats, WorkspaceOverview } from './Screens'
 import { ExecutionQueue } from './ExecutionQueue'
 import { formatHandoff, formatProjectMarkdown, type ProjectMarkdownOptions } from './handoff'
@@ -103,6 +105,7 @@ function WorkspaceApp({ query }: { query: WorkspaceQuery | undefined }) {
   const { t, theme, setTheme, language, setLanguage, currency, money } = usePreferences()
   const [view, setView] = useState(getView)
   const [graphMode, setGraphMode] = useState(getGraphMode)
+  const [layoutHistory, setLayoutHistory] = useState(() => createHistory<PositionMap>(new Map()))
   const [now, setNow] = useState(Date.now)
   const [initializationError, setInitializationError] = useState(false)
   const [permission, setPermission] = useState(notificationPermission)
@@ -257,6 +260,7 @@ function WorkspaceApp({ query }: { query: WorkspaceQuery | undefined }) {
         confirmIfNotEmpty?.()
         return false
       }
+      setLayoutHistory(createHistory(new Map()))
       setSelection(null)
       setViewFocus(null)
       setConfirmation((current) => { current?.after?.(); return null })
@@ -620,6 +624,7 @@ function WorkspaceApp({ query }: { query: WorkspaceQuery | undefined }) {
             <Topology {...screenProps} mode={canvasFocus ? 'graph' : graphMode} setMode={changeMode} create={create}
               duplicateProject={handleDuplicateProject} duplicateDisabled={busy}
               focus={canvasFocus} selectedId={selection?.existing ? selection.resource.id : canvasFocus?.id}
+              layoutHistory={layoutHistory} setLayoutHistory={setLayoutHistory}
               loadStarterTemplate={() => setShowTemplates(true)} />
             <TopologyStats resources={resources} today={today} />
             <WorkspaceOverview {...screenProps} />
