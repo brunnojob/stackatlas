@@ -110,6 +110,8 @@ Press **N** to add a project, **/** to search, **1–4** to switch views, and **
 
 Use **Export JSON** to back up project context, activity history, linked resources, and the workspace currency. **Import JSON** validates the backup before restoring it. The currency field is included for BRL, EUR, and GBP. USD uses the original version 1 format. Keep backups private when they contain infrastructure details.
 
+Before you import a plain or encrypted backup, review the project, node and link counts for each option. **Merge** keeps local-only resources and uses the entire backup record for matching IDs, including activity and links. It rejects conflicting resource types or a mix of currencies for recurring costs. **Replace** restores only the backup and clears reminder history. Cancel to leave your workspace unchanged.
+
 Each browser origin holds its own workspace. Reuse the same localhost port, or export and import a backup to move between ports, the hosted app, or devices.
 
 ## GitHub Action
