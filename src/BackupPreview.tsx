@@ -13,18 +13,20 @@ export function BackupPreview({ current, backup, busy, close, confirm }: {
   const { t } = usePreferences()
   const merged = useMemo(() => mergeBackup(current, backup), [current, backup])
   const [replace, setReplace] = useState(false)
-  const merge = !replace && typeof merged !== 'string'
+  const canMerge = typeof merged !== 'string'
+  const merge = canMerge && !replace
   const result = merge ? merged : backup
+  const canConfirm = merge || replace
   const { projects, nodes, links } = useMemo(() => backupDiff(current.resources, result.resources), [current, result])
   return (
     <Modal close={close} labelledBy="backup-heading" className="modal confirm-modal backup-preview">
       <header><h2 id="backup-heading">{t('Import this backup?')}</h2><CloseButton onClick={close} /></header>
       <fieldset disabled={busy}>
         <legend className="sr-only">{t('Import mode')}</legend>
-        <label><input type="radio" name="restore" checked={merge} disabled={typeof merged === 'string'} onChange={() => setReplace(false)} />{t('Merge')}</label>
-        <label><input type="radio" name="restore" checked={!merge} onChange={() => setReplace(true)} />{t('Replace')}</label>
+        <label><input type="radio" name="restore" checked={merge} disabled={!canMerge} onChange={() => setReplace(false)} />{t('Merge')}</label>
+        <label><input type="radio" name="restore" checked={replace} onChange={() => setReplace(true)} />{t('Replace')}</label>
       </fieldset>
-      {typeof merged === 'string' && <p className="notice">{t(merged)}</p>}
+      {!canMerge && <p className="notice">{t(merged)} {t('Select Replace to use the backup below.')}</p>}
       <p>{merge
         ? t('Keep local-only resources. Matching IDs take the backup version, including history and links.')
         : t('Replace all saved resources and clear reminder history.')}</p>
@@ -42,7 +44,7 @@ export function BackupPreview({ current, backup, busy, close, confirm }: {
       </div>
       <div className="confirm-actions">
         <button type="button" className="button" autoFocus disabled={busy} onClick={close}>{t('Cancel')}</button>
-        <button type="button" className={merge ? 'button primary' : 'button danger'} disabled={busy} onClick={() => confirm(result, merge)}>{t(merge ? 'Merge' : 'Replace workspace')}</button>
+        <button type="button" className={merge ? 'button primary' : 'button danger'} disabled={busy || !canConfirm} onClick={() => { if (canConfirm) confirm(result, merge) }}>{t(merge ? 'Merge' : 'Replace workspace')}</button>
       </div>
     </Modal>
   )
