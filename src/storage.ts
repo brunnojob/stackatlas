@@ -59,11 +59,22 @@ export async function setWorkspaceCurrency(currency: Currency) {
   if (!updated) throw new Error('Workspace is unavailable.')
 }
 
-export function appendWorkspaceResources(additions: Resource[]) {
+export function appendWorkspaceResources(additions: Resource[], projectId?: string) {
   return db.transaction('rw', db.workspace, async () => {
     const current = await readWorkspace()
-    const resources = validatedResources([...(current?.resources ?? []), ...additions])
-    await db.workspace.put({ ...current, id: 'workspace', resources })
+    const resources = current?.resources ?? []
+    if (projectId) {
+      const index = resources.findIndex((resource) => resource.id === projectId)
+      const project = resources[index]
+      if (project?.kind !== 'project') throw new Error('Project not found.')
+      resources[index] = {
+        ...project,
+        databaseIds: [...project.databaseIds, ...additions.filter((item) => item.kind === 'database').map(({ id }) => id)],
+        serviceIds: [...(project.serviceIds ?? []), ...additions.filter((item) => item.kind === 'service').map(({ id }) => id)],
+        updatedAt: new Date().toISOString(),
+      }
+    }
+    await db.workspace.put({ ...current, id: 'workspace', resources: validatedResources([...resources, ...additions]) })
   })
 }
 

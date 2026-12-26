@@ -167,7 +167,8 @@ const envPrefixes: [RegExp, NodeSpec][] = [
   [/^OPENAI_/, { kind: 'service', name: 'OpenAI', serviceType: 'API' }],
   [/^ANTHROPIC_/, { kind: 'service', name: 'Anthropic', serviceType: 'API' }],
   [/^AWS_/, { kind: 'service', name: 'AWS', serviceType: 'API' }],
-  [/^VERCEL_/, { kind: 'service', name: 'Vercel', serviceType: 'API' }],
+  [/^S3_/, { kind: 'service', name: 'S3', serviceType: 'API' }],
+  [/^VERCEL(?:_|$)/, { kind: 'service', name: 'Vercel', serviceType: 'API' }],
   [/^SENTRY_/, { kind: 'service', name: 'Sentry', serviceType: 'API' }],
   [/^FIREBASE_/, { kind: 'service', name: 'Firebase', serviceType: 'API' }],
 ]
@@ -241,6 +242,16 @@ export function parseEnvExample(text: string): Detected {
   return { stack: 'Node.js', nodes: unique }
 }
 
+/** Route by the first declaration, so Compose environment entries stay inside YAML. */
+export async function parsePastedInfrastructure(text: string): Promise<Detected> {
+  checkSize(text)
+  const first = text.split(/\r?\n/).find((line) => /^\s*[^#\s]/.test(line))?.trimStart()
+  if (!first) throw new InfrastructureImportError('empty')
+  if (first.startsWith('{')) return parsePackageJson(text)
+  if (/^(?:export\s+)?[\w]+\s*=/.test(first)) return parseEnvExample(text)
+  return { stack: 'Docker Compose', nodes: await parseCompose(text) }
+}
+
 export async function readInfrastructureFile(file: File) {
   if (file.size > infrastructureFileLimit) throw new InfrastructureImportError('file-size')
   const filename = file.name.toLowerCase()
@@ -257,12 +268,16 @@ export async function readInfrastructureFile(file: File) {
   throw new InfrastructureImportError('format')
 }
 
+export function makeInfrastructureMembers(nodes: readonly NodeSpec[], environment: Service['environment']): (Database | Service)[] {
+  return nodes.map((node) => ({
+    ...node, id: crypto.randomUUID(), notes: '', environment, status: 'Paused', subscriptionIds: [],
+  }))
+}
+
 export function makeInfrastructureResources(
   nodes: readonly NodeSpec[], projectName: string, stack: string, environment: Service['environment'],
 ): Resource[] {
-  const members: (Database | Service)[] = nodes.map((node) => ({
-    ...node, id: crypto.randomUUID(), notes: '', environment, status: 'Paused', subscriptionIds: [],
-  }))
+  const members = makeInfrastructureMembers(nodes, environment)
   const project: Project = {
     kind: 'project', id: crypto.randomUUID(), name: projectName, notes: '', repository: '',
     stack, status: 'Paused', nextSteps: '', subscriptionIds: [],
