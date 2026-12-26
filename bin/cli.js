@@ -5,6 +5,7 @@ import { once } from 'node:events'
 import { createReadStream } from 'node:fs'
 import { readFile, realpath, stat } from 'node:fs/promises'
 import { createServer } from 'node:http'
+import { isIPv4 } from 'node:net'
 import { extname, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
@@ -13,10 +14,14 @@ const loopbackHosts = ['127.0.0.1', '::1']
 const unavailableHostCodes = ['EADDRNOTAVAIL', 'EAFNOSUPPORT', 'EPROTONOSUPPORT']
 const defaultPort = 4173
 const minimumNodeVersion = [22, 12, 0]
-const usage = 'Usage: stackatlas [--port <port>] [--no-open]\n'
-  + '       stackatlas doctor [--port <port>]\n\n'
-  + 'Serves the bundled app on localhost. Default port: 4173.\n'
-  + 'Set --port or the PORT environment variable to use a different starting port.\n'
+const usage = 'Usage: stackatlas [--port <port>] [--host <host>] [--no-open]\n'
+  + '       stackatlas doctor [--port <port>] [--host <host>]\n\n'
+  + 'Serves the bundled app on localhost. Default port: 4173. Default host: localhost.\n\n'
+  + 'Options:\n'
+  + '  --port <port>  Set the starting port (overrides the PORT environment variable).\n'
+  + '  --host <host>  Bind to a loopback address (localhost, 127.0.0.1, ::1, or 127.x.y.z).\n'
+  + '  --no-open      Start the server without opening a browser.\n'
+  + '  -h, --help     Show this help message.\n\n'
   + 'Run "stackatlas doctor" to check the Node.js version, local storage, and port status.'
 const contentTypes = {
   '.css': 'text/css; charset=utf-8',
@@ -119,10 +124,23 @@ function resolvePort(values) {
   return { port: defaultPort, source: 'default' }
 }
 
-async function checkPort(port) {
+function parseHost(raw) {
+  const value = raw.trim()
+  if (value.toLowerCase() === 'localhost') return { host: 'localhost', bindHosts: loopbackHosts, urlHost: 'localhost' }
+  if (value === '::1' || value === '[::1]') return { host: '::1', bindHosts: ['::1'], urlHost: '[::1]' }
+  if (isIPv4(value) && value.startsWith('127.')) return { host: value, bindHosts: [value], urlHost: value }
+  throw new Error('--host must be a loopback address (localhost, 127.0.0.1, ::1, or 127.x.y.z).')
+}
+
+function resolveHost(values) {
+  if (values.host !== undefined) return { ...parseHost(values.host), source: '--host' }
+  return { host: 'localhost', bindHosts: loopbackHosts, urlHost: 'localhost', source: 'default' }
+}
+
+async function checkPort(port, bindHosts = loopbackHosts) {
   const listeners = []
   try {
-    for (const host of loopbackHosts) {
+    for (const host of bindHosts) {
       const server = createServer()
       try {
         await once(server.listen(port, host), 'listening')
@@ -147,7 +165,7 @@ function nodeVersionSupported() {
   })
 }
 
-async function doctor({ port, source }) {
+async function doctor({ port, source }, { host, bindHosts, urlHost, source: hostSource }) {
   const distPath = resolve(fileURLToPath(new URL('../dist/', import.meta.url)))
   const directory = await realpath(distPath).catch(() => null)
   let buildStatus = 'missing (run npm run build in a source checkout or reinstall the npm package)'
@@ -157,24 +175,25 @@ async function doctor({ port, source }) {
     } catch { /* Report the build as missing instead of failing the check. */ }
   }
 
-  const origin = `http://localhost:${port}`
+  const origin = `http://${urlHost}:${port}`
   console.log([
     'StackAtlas doctor',
     '',
     `Node version: ${process.version} (required: >=${minimumNodeVersion.join('.')})${nodeVersionSupported() ? '' : ' — unsupported, upgrade Node.js'}`,
     `Local storage path: browser IndexedDB database "stackatlas" for ${origin} (stored by your browser for this origin; there is no server-side data file)`,
     `Bundled app path: ${directory ?? distPath} (${buildStatus})`,
+    `Host: ${host} (from ${hostSource})`,
     `Port: ${port} (from ${source})`,
-    `Port status: ${await checkPort(port)}`,
+    `Port status: ${await checkPort(port, bindHosts)}`,
     `URL: ${origin}`,
   ].join('\n'))
 }
 
-async function listenFrom(port, handleRequest) {
+async function listenFrom(port, bindHosts, handleRequest) {
   for (let candidate = port; candidate <= 65535; candidate += 1) {
     const listeners = []
     try {
-      for (const host of loopbackHosts) {
+      for (const host of bindHosts) {
         const server = createServer(handleRequest)
         try {
           await once(server.listen(candidate, host), 'listening')
@@ -184,7 +203,7 @@ async function listenFrom(port, handleRequest) {
         }
       }
 
-      if (listeners.length === 0) throw new Error('No loopback interface is available.')
+      if (listeners.length === 0) throw new Error(`No loopback interface is available for ${bindHosts.join(', ')}.`)
       return candidate
     } catch (error) {
       for (const server of listeners) server.close()
@@ -213,6 +232,7 @@ async function main() {
   const { values, positionals } = parseArgs({
     options: {
       port: { type: 'string' },
+      host: { type: 'string' },
       'no-open': { type: 'boolean' },
       help: { type: 'boolean', short: 'h' },
     },
@@ -230,10 +250,11 @@ async function main() {
       : `Unknown command "${positionals[0]}". ${usage}`)
   }
 
-  const { port, source } = resolvePort(values)
+  const portConfig = resolvePort(values)
+  const hostConfig = resolveHost(values)
 
   if (positionals[0] === 'doctor') {
-    await doctor({ port, source })
+    await doctor(portConfig, hostConfig)
     return
   }
 
@@ -242,14 +263,14 @@ async function main() {
     throw new Error('The StackAtlas build is missing. Run npm run build in a source checkout or reinstall the npm package.')
   }
 
-  const actualPort = await listenFrom(port, (request, response) => {
+  const actualPort = await listenFrom(portConfig.port, hostConfig.bindHosts, (request, response) => {
     serve(request, response, directory).catch((error) => {
       if (response.headersSent) response.destroy(error)
       else response.writeHead(500).end('Unable to read StackAtlas files.')
     })
   })
 
-  const url = `http://localhost:${actualPort}`
+  const url = `http://${hostConfig.urlHost}:${actualPort}`
   console.log(`StackAtlas is running at ${url}`)
   if (!values['no-open']) openBrowser(url)
 }

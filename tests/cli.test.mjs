@@ -38,6 +38,7 @@ test('doctor prints the Node version, local storage path, and port status', asyn
   assert.equal(code, 0, stderr)
   assert.match(stdout, new RegExp(`Node version: ${process.version.replaceAll('.', '\\.')}`))
   assert.match(stdout, /Local storage path: browser IndexedDB database "stackatlas"/)
+  assert.match(stdout, /Host: localhost \(from default\)/)
   assert.match(stdout, new RegExp(`Port: ${port} \\(from --port\\)`))
   assert.match(stdout, /Port status: free/)
 })
@@ -80,41 +81,84 @@ test('invalid ports and unknown commands fail', async () => {
   assert.match(unknown.stderr, /Unknown command "bogus"/)
 })
 
-test('help documents doctor and the PORT environment variable', async () => {
+test('doctor accepts loopback --host values and rejects non-loopback hosts', async () => {
+  const port = await freePort()
+
+  const ipv4 = await runCli(['doctor', '--host', '127.0.0.1', '--port', String(port)])
+  assert.equal(ipv4.code, 0, ipv4.stderr)
+  assert.match(ipv4.stdout, /Host: 127\.0\.0\.1 \(from --host\)/)
+  assert.match(ipv4.stdout, new RegExp(`URL: http://127\\.0\\.0\\.1:${port}`))
+
+  const ipv4Alt = await runCli(['doctor', '--host', '127.0.0.2', '--port', String(port)])
+  assert.equal(ipv4Alt.code, 0, ipv4Alt.stderr)
+  assert.match(ipv4Alt.stdout, /Host: 127\.0\.0\.2 \(from --host\)/)
+  assert.match(ipv4Alt.stdout, new RegExp(`URL: http://127\\.0\\.0\\.2:${port}`))
+
+  const ipv6 = await runCli(['doctor', '--host', '::1', '--port', String(port)])
+  assert.equal(ipv6.code, 0, ipv6.stderr)
+  assert.match(ipv6.stdout, /Host: ::1 \(from --host\)/)
+  assert.match(ipv6.stdout, new RegExp(`URL: http://\\[::1\\]:${port}`))
+
+  const ipv6Bracketed = await runCli(['doctor', '--host', '[::1]', '--port', String(port)])
+  assert.equal(ipv6Bracketed.code, 0, ipv6Bracketed.stderr)
+  assert.match(ipv6Bracketed.stdout, /Host: ::1 \(from --host\)/)
+  assert.match(ipv6Bracketed.stdout, new RegExp(`URL: http://\\[::1\\]:${port}`))
+
+  const named = await runCli(['doctor', '--host', 'LOCALHOST', '--port', String(port)])
+  assert.equal(named.code, 0, named.stderr)
+  assert.match(named.stdout, /Host: localhost \(from --host\)/)
+  assert.match(named.stdout, new RegExp(`URL: http://localhost:${port}`))
+
+  for (const invalid of ['0.0.0.0', '192.168.1.1', 'example.com', '']) {
+    const result = await runCli(['doctor', '--host', invalid])
+    assert.equal(result.code, 1, `expected --host ${JSON.stringify(invalid)} to fail`)
+    assert.match(result.stderr, /--host must be a loopback address/)
+  }
+})
+
+test('help documents doctor, --no-open, --port, --host, and the PORT environment variable', async () => {
   const { code, stdout } = await runCli(['--help'])
   assert.equal(code, 0)
   assert.match(stdout, /stackatlas doctor/)
+  assert.match(stdout, /--port <port>/)
+  assert.match(stdout, /--host <host>/)
+  assert.match(stdout, /--no-open/)
   assert.match(stdout, /PORT environment variable/)
 })
 
-test('the server honours PORT when the build is present', { skip: !existsSync(distIndex) }, async () => {
-  const port = await freePort()
-  const child = spawn(process.execPath, [cli, '--no-open'], {
-    env: { ...process.env, PORT: String(port) },
-    stdio: ['ignore', 'pipe', 'pipe'],
-  })
-  try {
-    const url = await new Promise((resolveUrl, rejectUrl) => {
-      let stdout = ''
-      const timer = setTimeout(() => rejectUrl(new Error(`timed out waiting for the server: ${stdout}`)), 10_000)
-      child.stdout.on('data', (chunk) => {
-        stdout += chunk
-        const match = stdout.match(/running at (http:\/\/localhost:\d+)/)
-        if (match) {
-          clearTimeout(timer)
-          resolveUrl(match[1])
-        }
-      })
-      child.once('error', (error) => { clearTimeout(timer); rejectUrl(error) })
-      child.once('exit', (code) => { clearTimeout(timer); rejectUrl(new Error(`server exited with ${code}: ${stdout}`)) })
+test('the server honours PORT and --host when the build is present', { skip: !existsSync(distIndex) }, async () => {
+  for (const { args, expectedHost } of [
+    { args: ['--no-open'], expectedHost: 'localhost' },
+    { args: ['--no-open', '--host', '127.0.0.1'], expectedHost: '127.0.0.1' },
+  ]) {
+    const port = await freePort()
+    const child = spawn(process.execPath, [cli, ...args], {
+      env: { ...process.env, PORT: String(port) },
+      stdio: ['ignore', 'pipe', 'pipe'],
     })
-    assert.equal(new URL(url).port, String(port))
+    try {
+      const url = await new Promise((resolveUrl, rejectUrl) => {
+        let stdout = ''
+        const timer = setTimeout(() => rejectUrl(new Error(`timed out waiting for the server: ${stdout}`)), 10_000)
+        child.stdout.on('data', (chunk) => {
+          stdout += chunk
+          const match = stdout.match(new RegExp(`running at (http://${expectedHost.replaceAll('.', '\\.')}:\\d+)`))
+          if (match) {
+            clearTimeout(timer)
+            resolveUrl(match[1])
+          }
+        })
+        child.once('error', (error) => { clearTimeout(timer); rejectUrl(error) })
+        child.once('exit', (code) => { clearTimeout(timer); rejectUrl(new Error(`server exited with ${code}: ${stdout}`)) })
+      })
+      assert.equal(new URL(url).port, String(port))
 
-    const response = await fetch(url)
-    assert.equal(response.status, 200)
-    assert.match(await response.text(), /<html/i)
-  } finally {
-    child.kill()
-    await once(child, 'exit').catch(() => {})
+      const response = await fetch(url)
+      assert.equal(response.status, 200)
+      assert.match(await response.text(), /<html/i)
+    } finally {
+      child.kill()
+      await once(child, 'exit').catch(() => {})
+    }
   }
 })
