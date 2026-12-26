@@ -275,7 +275,11 @@ h1, h2, h3, p { margin: 0; }
 .graph-controls button { display: grid; width: 31px; height: 29px; place-items: center; color: var(--secondary); border-right: 1px solid var(--border); }
 .graph-controls button:last-child { border-right: 0; }
 .graph-controls button:hover, .graph-controls button:focus-visible { background: var(--hover); color: var(--text); outline-offset: -2px; }
-.canvas-hint { display: flex; align-items: center; gap: 6px; position: absolute; right: 11px; bottom: 13px; z-index: 4; color: var(--muted); font-size: 9px; pointer-events: none; background: var(--canvas); }
+.graph-controls button[aria-pressed="true"] { background: var(--accent-tint); color: var(--accent); }
+.graph-viewport .react-flow__minimap { margin: 10px 11px; overflow: hidden; border-radius: 6px; box-shadow: 0 0 0 1px var(--strong-border), 0 4px 11px var(--shadow); }
+.react-flow__minimap-svg { cursor: grab; touch-action: none; }
+.react-flow__minimap-svg:active { cursor: grabbing; }
+.canvas-hint { display: flex; max-width: calc(100% - 160px); align-items: center; gap: 6px; position: absolute; right: 11px; bottom: 13px; z-index: 4; color: var(--muted); font-size: 9px; pointer-events: none; background: var(--canvas); }
 .topology-list { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); background: var(--canvas); min-height: 285px; }
 .mobile-category { display: none; }
 .topology-list-column { padding: 9px; border-right: 1px solid var(--subtle-border); min-width: 0; }

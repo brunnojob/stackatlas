@@ -1,6 +1,6 @@
 import { memo, useEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from 'react'
-import { Background, BackgroundVariant, Handle, MarkerType, Position, ReactFlow, ReactFlowProvider, useReactFlow, useStore, type Edge, type Node, type NodeChange, type NodeProps } from '@xyflow/react'
-import { ArrowDown, ArrowRight, ArrowUpRight, ChevronDown, Copy, Crosshair, Download, GitFork, Layers3, List, Magnet, Maximize, Minus, Network, Plus, Redo2, Undo2 } from 'lucide-react'
+import { Background, BackgroundVariant, Handle, MarkerType, MiniMap, Position, ReactFlow, ReactFlowProvider, useReactFlow, useStore, type Edge, type Node, type NodeChange, type NodeProps } from '@xyflow/react'
+import { ArrowDown, ArrowRight, ArrowUpRight, ChevronDown, Copy, Crosshair, Download, GitFork, Layers3, List, Magnet, Map as MapIcon, Maximize, Minus, Network, Plus, Redo2, Undo2 } from 'lucide-react'
 import { getStatus, kindLabels, resourceKinds, type Project, type Resource, type ResourceKind, type Status } from './model'
 import { Badge, EmptyState, KindIcon, kindIcons } from './ui'
 import { EndpointHealth } from './EndpointHealth'
@@ -114,7 +114,32 @@ function buildTopology(resources: Resource[], today: string, t: Translator) {
   return { nodes, edges }
 }
 
-function GraphControls({ focus }: { focus: { id: string } | null }) {
+function GraphMinimap() {
+  const { t } = usePreferences()
+  const { setCenter, getZoom } = useReactFlow()
+  const compact = useStore((state) => state.width < 480)
+
+  return (
+    <MiniMap<ResourceNode>
+      position="top-right" pannable
+      ariaLabel={t('Minimap. Click or drag to pan.')}
+      style={compact ? { width: 116, height: 76 } : { width: 160, height: 100 }}
+      bgColor="var(--surface)" maskColor="color-mix(in srgb, var(--canvas) 55%, transparent)"
+      maskStrokeColor="var(--accent)" maskStrokeWidth={1.5}
+      nodeColor={(node) => `var(--${node.data.resource.kind}-tone)`}
+      onClick={(_, { x, y }) => {
+        const duration = window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 200
+        void setCenter(x, y, { zoom: getZoom(), duration, interpolate: 'linear' })
+      }}
+    />
+  )
+}
+
+function GraphControls({ focus, showMinimap, toggleMinimap }: {
+  focus: { id: string } | null
+  showMinimap: boolean
+  toggleMinimap: () => void
+}) {
   const { t } = usePreferences()
   const { zoomIn, zoomOut, fitView, setCenter, getInternalNode, viewportInitialized } = useReactFlow<ResourceNode>()
   const measured = useStore((state) => {
@@ -144,6 +169,7 @@ function GraphControls({ focus }: { focus: { id: string } | null }) {
       <button type="button" title={t('Zoom in')} aria-label={t('Zoom in')} onClick={() => void zoomIn({ duration: 160 })}><Plus size={17} /></button>
       <button type="button" title={t('Zoom out')} aria-label={t('Zoom out')} onClick={() => void zoomOut({ duration: 160 })}><Minus size={17} /></button>
       <button type="button" title={t('Fit view')} aria-label={t('Fit view')} onClick={() => void fitView({ padding: 0.12, duration: 200 })}><Maximize size={15} /></button>
+      <button type="button" title={t('Minimap')} aria-label={t('Minimap')} aria-pressed={showMinimap} onClick={toggleMinimap}><MapIcon size={15} /></button>
     </div>
   )
 }
@@ -166,6 +192,8 @@ export function Topology({ resources, today, mode, setMode, inspect, create, dup
   const { t, theme, money } = usePreferences()
   const [exporting, setExporting] = useState(false)
   const [exportError, setExportError] = useState<Message | null>(null)
+  const [showMinimap, setShowMinimap] = useState(false)
+  const [measurements, setMeasurements] = useState(() => new Map<ResourceNode['data'], ResourceNode['measured']>())
   const [snapToGridEnabled, setSnapToGridEnabled] = useState(false)
   const dragStartPositions = useRef<PositionMap | null>(null)
   const [exportPadding, setExportPadding] = useState(defaultExportPadding)
@@ -187,10 +215,11 @@ export function Topology({ resources, today, mode, setMode, inspect, create, dup
     const duplicate = { run: duplicateProject, disabled: duplicateDisabled }
     return withPositions(nodes, positions).map((node) => ({
       ...node,
+      measured: measurements.get(node.data),
       selected: node.id === selectedId,
       data: node.data.resource.kind === 'project' ? { ...node.data, duplicate } : node.data,
     }))
-  }, [nodes, positions, selectedId, duplicateProject, duplicateDisabled])
+  }, [nodes, positions, measurements, selectedId, duplicateProject, duplicateDisabled])
 
   function applyAutoLayout(direction: LayoutDirection) {
     const next = autoLayout(nodes, edges, { direction })
@@ -198,6 +227,13 @@ export function Topology({ resources, today, mode, setMode, inspect, create, dup
   }
 
   function handleNodesChange(changes: NodeChange<ResourceNode>[]) {
+    // React Flow's minimap reads dimensions from controlled nodes, not the DOM.
+    // Key by node data so changes to connection handles trigger fresh measurements.
+    const sizes = new Map(changes.filter((change) => change.type === 'dimensions').map(({ id, dimensions }) => [id, dimensions]))
+    if (sizes.size) {
+      setMeasurements((previous) => new Map(nodes.map(({ id, data }) => [data, sizes.get(id) ?? previous.get(data)])))
+    }
+
     const next = new Map<string, LayoutPosition>()
     for (const change of changes) {
       if (change.type !== 'position' || !change.position) continue
@@ -354,7 +390,8 @@ export function Topology({ resources, today, mode, setMode, inspect, create, dup
                 'edge.a11yDescription.default': t('Press Enter or Space to select a connection. Press Escape to clear the selection.'),
               }} proOptions={{ hideAttribution: true }}>
               <Background variant={BackgroundVariant.Dots} color="var(--grid-dot)" gap={19} size={1} />
-              <GraphControls focus={focus} />
+              <GraphControls focus={focus} showMinimap={showMinimap} toggleMinimap={() => setShowMinimap((shown) => !shown)} />
+              {showMinimap && <GraphMinimap />}
             </ReactFlow>
           </ReactFlowProvider>
           <div className="canvas-hint mono"><Crosshair size={12} /> {t('Drag to pan · Scroll to zoom')}</div>

@@ -185,6 +185,8 @@ const portuguese = {
   'Zoom in': 'Ampliar',
   'Zoom out': 'Reduzir',
   'Fit view': 'Ajustar à tela',
+  'Minimap': 'Minimapa',
+  'Minimap. Click or drag to pan.': 'Minimapa. Clique ou arraste para mover a visualização.',
   'Auto-layout': 'Organizar automaticamente',
   'Auto-layout (top-to-bottom)': 'Organizar de cima para baixo',
   'Auto-layout (left-to-right)': 'Organizar da esquerda para a direita',
