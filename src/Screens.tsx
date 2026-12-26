@@ -1,6 +1,7 @@
 import { ArrowRight, Bell, CalendarDays, CircleDollarSign, Clock3, Database, Layers3, Plus } from 'lucide-react'
 import { byRecentActivity, currencies, daysUntil, getStatus, isRenewal, kindLabels, renewalDate, type Currency, type Renewal, type Resource, type ResourceKind } from './model'
 import { exportAllRenewals, exportReminder } from './files'
+import { recurringCosts } from './costs'
 import { demoText } from './demo'
 import { displayChoice, renewalTiming } from './i18n'
 import { usePreferences } from './preferences'
@@ -89,7 +90,7 @@ export function Renewals({ resources, today, inspect, create, notifications, ena
   const allEntries = upcoming(resources)
   const exportable = allEntries.filter((resource) => renewalDate(resource) >= today)
   const entries = filterExpiring ? allEntries.filter((resource) => daysUntil(renewalDate(resource), today) <= 14) : allEntries
-  const annual = allEntries.reduce((sum, resource) => sum + (resource.kind === 'domain' ? resource.annualCost : resource.amount * (resource.cycle === 'Monthly' ? 12 : 1)), 0)
+  const costs = recurringCosts(resources)
   const due = allEntries.filter((resource) => daysUntil(renewalDate(resource), today) <= 14)
   const notes = {
     granted: 'On · checks while StackAtlas is open',
@@ -113,10 +114,11 @@ export function Renewals({ resources, today, inspect, create, notifications, ena
         </button>
       </div>
       <div className="renewal-stats">
-        <div className="panel compact-stat"><span className="stat-symbol"><CircleDollarSign size={20} /></span><div><span>{t('Monthly equivalent')}</span><strong className="mono">{money(annual / 12)}</strong></div></div>
-        <div className="panel compact-stat"><span className="stat-symbol"><CalendarDays size={19} /></span><div><span>{t('Annual total')}</span><strong className="mono">{money(annual)}</strong></div></div>
+        <div className="panel compact-stat"><span className="stat-symbol"><CircleDollarSign size={20} /></span><div><span>{t('Monthly equivalent')}</span><strong className="mono">{money(costs.annual / 12)}</strong></div></div>
+        <div className="panel compact-stat"><span className="stat-symbol"><CalendarDays size={19} /></span><div><span>{t('Annual total')}</span><strong className="mono">{money(costs.annual)}</strong></div></div>
         <div className="panel compact-stat"><span className="stat-symbol amber"><Clock3 size={19} /></span><div><span>{t('Due in 14 days or overdue')}</span><strong className="mono">{due.length}</strong></div></div>
       </div>
+      {costs.annual > 0 && <CostBreakdown costs={costs} />}
       {filterExpiring && <div className="panel renewal-filter" role="status">
         <p><Clock3 size={16} aria-hidden />{t('Showing renewals due within 14 days.')}</p>
         <button type="button" className="button" onClick={clearExpiringFilter}>{t('Show all renewals')}</button>
@@ -128,6 +130,40 @@ export function Renewals({ resources, today, inspect, create, notifications, ena
       </div>
       {(['domain', 'subscription'] as const).map((kind) => <RenewalTable key={kind} kind={kind} entries={entries.filter((item) => item.kind === kind)} today={today} inspect={inspect} create={create} />)}
     </>
+  )
+}
+
+function CostBreakdown({ costs }: { costs: ReturnType<typeof recurringCosts> }) {
+  const { t, money } = usePreferences()
+  const rows = [
+    { label: t('Domains'), kind: 'domain', amount: costs.domains },
+    { label: t('Databases'), kind: 'database', amount: costs.databases },
+    { label: t('Hosting'), kind: 'service', amount: costs.hosting },
+    { label: t('SaaS & other'), kind: 'subscription', amount: costs.other },
+  ]
+  return (
+    <div className="panel cost-breakdown">
+      <table aria-label={t('Recurring costs by category')}>
+        <thead><tr>
+          <th scope="col">{t('Recurring costs by category')}</th>
+          <th scope="col">{t('Monthly')}</th>
+          <th scope="col">{t('Annual')}</th>
+        </tr></thead>
+        <tbody>{rows.map(({ label, kind, amount }) => (
+          <tr key={kind}>
+            <th scope="row">
+              <div className="cost-category" data-kind={kind}>
+                {label}
+                <span className="cost-track" aria-hidden><span style={{ width: `${amount / costs.annual * 100}%` }} /></span>
+              </div>
+            </th>
+            <td className="mono">{money(amount / 12)}</td>
+            <td className="mono">{money(amount)}</td>
+          </tr>
+        ))}</tbody>
+      </table>
+      <p>{t('Hosting is inferred from names and providers. Other subscriptions linked to a database count as Databases.')}</p>
+    </div>
   )
 }
 
