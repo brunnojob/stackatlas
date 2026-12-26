@@ -1,6 +1,6 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState, type ChangeEvent } from 'react'
 import { useLiveQuery } from 'dexie-react-hooks'
-import { ArrowDownToLine, ArrowUpRight, ArrowUpToLine, CalendarDays, Check, ChevronDown, ChevronRight, Database, FlaskConical, FolderKanban, HardDrive, Keyboard, Languages, Link2, Network, Plus, RotateCcw, Search, SunMoon } from 'lucide-react'
+import { ArrowDownToLine, ArrowUpRight, ArrowUpToLine, CalendarDays, Check, ClipboardPaste, ChevronDown, ChevronRight, Database, FlaskConical, FolderKanban, HardDrive, Keyboard, Languages, Link2, Network, Plus, RotateCcw, Search, SunMoon } from 'lucide-react'
 import { appendWorkspaceResources, deleteResource, duplicateProject, initializeWorkspace, readWorkspace, replaceWorkspace, saveResource, setWorkspaceCurrency } from './storage'
 import { defaultCurrency, kindLabels, localDate, makeResource, resourceKinds, type Currency, type Project, type Resource, type ResourceKind } from './model'
 import { makeDemo } from './demo'
@@ -23,7 +23,7 @@ import { shortcutGuide, viewShortcuts, workspaceShortcut } from './shortcuts'
 import type { CommandAction } from './CommandPalette'
 
 import { readInfrastructureFile } from './infrastructureImport'
-import { infrastructureErrorMessage, InfrastructurePreview } from './InfrastructurePreview'
+import { infrastructureErrorMessage, InfrastructurePaste, InfrastructurePreview } from './InfrastructurePreview'
 
 const CommandPalette = lazy(() => import('./CommandPalette'))
 
@@ -133,13 +133,14 @@ function WorkspaceApp({ query }: { query: WorkspaceQuery | undefined }) {
   const [decryptPassphrase, setDecryptPassphrase] = useState('')
   const [decryptError, setDecryptError] = useState<Message | null>(null)
   const input = useRef<HTMLInputElement>(null)
+  const [pasting, setPasting] = useState(false)
   const infrastructureInput = useRef<HTMLInputElement>(null)
-  const [infrastructurePreview, setInfrastructurePreview] = useState<Awaited<ReturnType<typeof readInfrastructureFile>> | null>(null)
+  const [infrastructurePreview, setInfrastructurePreview] = useState<{ data: Awaited<ReturnType<typeof readInfrastructureFile>>; pasteProjectId?: string } | null>(null)
 
   const resources = query?.workspace?.resources ?? emptyResources
   const ready = Boolean(query?.workspace && !query.error)
   const passphraseDialogOpen = encryptExport || Boolean(decrypting)
-  const canSearch = ready && !busy && !selection && !quickLog && !showTemplates && !confirmation && !showShortcuts && !infrastructurePreview && !passphraseDialogOpen
+  const canSearch = ready && !busy && !selection && !quickLog && !showTemplates && !confirmation && !showShortcuts && !pasting && !infrastructurePreview && !passphraseDialogOpen
   const today = localDate(new Date(now))
   const active = views[view]
 
@@ -165,7 +166,16 @@ function WorkspaceApp({ query }: { query: WorkspaceQuery | undefined }) {
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || event.isComposing || event.altKey || event.shiftKey) return
+      if (event.defaultPrevented || event.isComposing || event.altKey) return
+      if (event.shiftKey) {
+        if (!(event.ctrlKey || event.metaKey) || event.key.toLowerCase() !== 'v' || event.repeat) return
+        if (!canSearch || commandPaletteOpen || document.querySelector('dialog[open]')) return
+        // Keep native paste-as-plain-text available in editors.
+        if (event.target instanceof Element && event.target.closest('input, textarea, select, [contenteditable], [role="textbox"]')) return
+        event.preventDefault()
+        setPasting(true)
+        return
+      }
       if (!(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== 'k') return
       // Preserve the toggle-close when the palette itself is open, even if a
       // passphrase dialog is also open; otherwise that dialog would block it.
@@ -369,7 +379,7 @@ function WorkspaceApp({ query }: { query: WorkspaceQuery | undefined }) {
 
     setBusy(true)
     try {
-      setInfrastructurePreview(await readInfrastructureFile(file))
+      setInfrastructurePreview({ data: await readInfrastructureFile(file) })
     } catch (error) {
       setToast({ message: infrastructureErrorMessage(error), error: true })
     } finally {
@@ -396,11 +406,11 @@ function WorkspaceApp({ query }: { query: WorkspaceQuery | undefined }) {
     }
   }
 
-  async function appendInfrastructure(additions: Resource[]) {
+  async function appendInfrastructure(additions: Resource[], projectId?: string) {
     if (busy) return
     setBusy(true)
     try {
-      await appendWorkspaceResources(additions)
+      await appendWorkspaceResources(additions, projectId)
       setInfrastructurePreview(null)
       setToast({ message: 'Infrastructure added' })
       if (view !== 'projects') window.location.hash = 'projects'
@@ -592,6 +602,7 @@ function WorkspaceApp({ query }: { query: WorkspaceQuery | undefined }) {
             <button className="button" type="button" disabled={!ready || busy} onClick={() => input.current?.click()}><ArrowUpToLine size={15} />{t('Import JSON')}</button>
             <input ref={input} className="hidden" type="file" accept=".json,application/json" aria-label={t('Choose JSON backup')} onChange={(event) => void importFile(event)} />
             <button className="button" type="button" disabled={!ready || busy} onClick={() => infrastructureInput.current?.click()}><ArrowUpToLine size={15} />{t('Import infrastructure')}</button>
+            <button className="button" type="button" disabled={!ready || busy} onClick={() => setPasting(true)} aria-keyshortcuts="Control+Shift+V Meta+Shift+V"><ClipboardPaste size={15} />{t('Paste configuration')}</button>
             <input ref={infrastructureInput} className="hidden" type="file" accept=".tfstate,.yaml,.yml,.json,.example" aria-label={t('Choose infrastructure file')} onChange={(event) => void importInfrastructure(event)} />
             <button className="button reset-button" type="button" disabled={!ready || busy} onClick={() => setConfirmation({ title: 'Reset the workspace?', detail: 'This clears all resources and reminder history in this browser. Export JSON first to keep a backup.', label: 'Reset workspace', replacement: { resources: [] }, message: 'Workspace reset', destructive: true })}><RotateCcw size={14} />{t('Reset')}</button>
           </div>
@@ -671,7 +682,16 @@ function WorkspaceApp({ query }: { query: WorkspaceQuery | undefined }) {
       {canSearch && commandPaletteOpen && <Suspense fallback={null}>
         <CommandPalette resources={resources} onClose={() => setCommandPaletteOpen(false)} onSelectQueue={focusQueue} onSelectTopology={focusCanvas} onAction={runCommand} />
       </Suspense>}
-      {infrastructurePreview && <InfrastructurePreview preview={infrastructurePreview} busy={busy} close={() => { if (!busy) setInfrastructurePreview(null) }} add={(additions) => void appendInfrastructure(additions)} />}
+      {pasting && <InfrastructurePaste close={() => setPasting(false)} preview={(result) => {
+        setPasting(false)
+        setInfrastructurePreview({
+          data: result,
+          pasteProjectId: resources.find((resource) => resource.kind === 'project' && resource.id === viewFocus?.id)?.id ?? '',
+        })
+      }} />}
+      {infrastructurePreview && <InfrastructurePreview preview={infrastructurePreview.data}
+        projects={infrastructurePreview.pasteProjectId === undefined ? undefined : resources.filter((resource) => resource.kind === 'project')}
+        initialProjectId={infrastructurePreview.pasteProjectId} busy={busy} close={() => { if (!busy) setInfrastructurePreview(null) }} add={(additions, projectId) => void appendInfrastructure(additions, projectId)} />}
       {confirmation && <Modal close={() => { if (!busy) setConfirmation(null) }} labelledBy="confirm-heading">
         <header><h2 id="confirm-heading">{t(confirmation.title)}</h2><CloseButton onClick={() => { if (!busy) setConfirmation(null) }} /></header>
         <p>{t(confirmation.detail, { count: confirmation.replacement.resources.length, currency: confirmation.replacement.currency ?? currency })}</p>

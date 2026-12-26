@@ -1,6 +1,6 @@
 import { useState } from 'react'
-import { kindLabels, environments, resourceNameLimit, type Resource, type Service } from './model'
-import { InfrastructureImportError, makeInfrastructureResources, type InfrastructureErrorCode, type readInfrastructureFile } from './infrastructureImport'
+import { kindLabels, environments, resourceNameLimit, type Project, type Resource, type Service } from './model'
+import { InfrastructureImportError, makeInfrastructureMembers, makeInfrastructureResources, parsePastedInfrastructure, type InfrastructureErrorCode, type readInfrastructureFile } from './infrastructureImport'
 import { usePreferences } from './preferences'
 import type { Message } from './i18n'
 import { CloseButton, KindIcon, Modal } from './ui'
@@ -17,29 +17,81 @@ export function infrastructureErrorMessage(error: unknown): Message {
   return error instanceof InfrastructureImportError ? errorMessages[error.code] : 'The infrastructure file could not be read.'
 }
 
-export function InfrastructurePreview({ preview, busy, close, add }: {
+export function InfrastructurePaste({ close, preview }: {
+  close: () => void
+  preview: (result: Awaited<ReturnType<typeof parsePastedInfrastructure>>) => void
+}) {
+  const { t } = usePreferences()
+  const [reading, setReading] = useState(false)
+  const [error, setError] = useState<Message | null>(null)
+  const cancel = () => { if (!reading) close() }
+
+  return <Modal close={cancel} labelledBy="paste-heading">
+    <header>
+      <h2 id="paste-heading">{t('Paste configuration')}</h2>
+      <CloseButton onClick={cancel} />
+    </header>
+    <p>{t('Paste .env, package.json or Docker Compose text. Only variable names are used from .env files.')}</p>
+    <form onSubmit={async (event) => {
+      event.preventDefault()
+      if (reading) return
+      setReading(true)
+      try {
+        preview(await parsePastedInfrastructure(event.currentTarget.configText.value))
+      } catch (cause) {
+        setError(infrastructureErrorMessage(cause))
+        setReading(false)
+      }
+    }}>
+      <label className="field">{t('Configuration text')}
+        <textarea name="configText" autoFocus autoComplete="off" spellCheck={false} autoCapitalize="off" required rows={6} readOnly={reading} />
+      </label>
+      {error && <p role="alert" className="warning-text">{t(error)}</p>}
+      <div className="confirm-actions">
+        <button type="button" className="button" onClick={cancel} disabled={reading}>{t('Cancel')}</button>
+        <button type="submit" className="button primary" disabled={reading}>{t('Preview infrastructure import')}</button>
+      </div>
+    </form>
+  </Modal>
+}
+
+export function InfrastructurePreview({ preview, busy, close, add, projects, initialProjectId }: {
   preview: Awaited<ReturnType<typeof readInfrastructureFile>>
   busy: boolean
   close: () => void
-  add: (resources: Resource[]) => void
+  add: (resources: Resource[], projectId?: string) => void
+  projects?: Project[]
+  initialProjectId?: string
 }) {
   const { t } = usePreferences()
   const [projectName, setProjectName] = useState(preview.projectName ?? (preview.stack === 'Terraform' ? t('Terraform project') : preview.stack === 'Docker Compose' ? t('Compose project') : t('Imported project')))
+  const [destination, setDestination] = useState(initialProjectId ?? '')
   const [environment, setEnvironment] = useState<Service['environment']>('Local')
   const cleanName = projectName.trim()
+  const destinationExists = projects?.some((project) => project.id === destination)
   return <Modal close={close} labelledBy="infrastructure-preview-heading">
     <header>
       <h2 id="infrastructure-preview-heading">{t('Preview infrastructure import')}</h2>
       <CloseButton onClick={close} />
     </header>
-    <p>{t('Adds a project and {count} linked resources. Existing entries stay unchanged. Imported statuses start as paused.', { count: preview.nodes.length })}</p>
+    <p>{destination
+      ? t('Adds {count} linked resources to the selected project. Imported statuses start as paused.', { count: preview.nodes.length })
+      : t('Adds a project and {count} linked resources. Existing entries stay unchanged. Imported statuses start as paused.', { count: preview.nodes.length })}</p>
     <form onSubmit={(event) => {
       event.preventDefault()
-      if (busy || !cleanName || cleanName.length > resourceNameLimit) return
-      add(makeInfrastructureResources(preview.nodes, cleanName, preview.stack, environment))
+      if (busy) return
+      if (destination) {
+        if (destinationExists) add(makeInfrastructureMembers(preview.nodes, environment), destination)
+      } else if (cleanName && cleanName.length <= resourceNameLimit) {
+        add(makeInfrastructureResources(preview.nodes, cleanName, preview.stack, environment))
+      }
     }}>
       <div className="field-grid">
-        <label className="field">{t('Project name')}<input value={projectName} onChange={(event) => setProjectName(event.target.value)} maxLength={resourceNameLimit} required /></label>
+        {!!projects?.length && <label className="field">{t('Destination project')}<select value={destination} onChange={(event) => setDestination(event.target.value)}>
+          <option value="">{t('Create a project')}</option>
+          {projects.map((project) => <option key={project.id} value={project.id}>{project.name}</option>)}
+        </select></label>}
+        {!destination && <label className="field">{t('Project name')}<input value={projectName} onChange={(event) => setProjectName(event.target.value)} maxLength={resourceNameLimit} required /></label>}
         <label className="field">{t('Environment')}<select value={environment} onChange={(event) => setEnvironment(event.target.value as Service['environment'])}>
           {environments.map((value) => <option key={value} value={value}>{t(value)}</option>)}
         </select></label>
@@ -49,7 +101,7 @@ export function InfrastructurePreview({ preview, busy, close, add }: {
       </ul>
       <div className="confirm-actions">
         <button type="button" className="button" autoFocus disabled={busy} onClick={close}>{t('Cancel')}</button>
-        <button type="submit" className="button primary" disabled={!cleanName || busy}>{t('Add to workspace')}</button>
+        <button type="submit" className="button primary" disabled={busy || (destination ? !destinationExists : !cleanName)}>{t('Add to workspace')}</button>
       </div>
     </form>
   </Modal>
