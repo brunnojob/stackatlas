@@ -226,6 +226,7 @@ const portuguese = {
   'Due today': 'Vence hoje',
   'In {count}d': 'Em {count} d',
   '{count}d overdue': 'Vencido há {count} d',
+  'Export all renewals (.ics)': 'Exportar todas as renovações (.ics)',
   'Export .ics Reminder': 'Exportar lembrete .ics',
   'Export .ics Reminder for {name}': 'Exportar lembrete .ics de {name}',
   'Repository': 'Repositório',

@@ -198,15 +198,10 @@ function foldCalendar(line: string) {
   return lines.join('\r\n')
 }
 
-export function exportReminder(resource: Renewal, t: Translator, language: Language) {
+function renewalEvent(resource: Renewal, t: Translator, stamp: string) {
   const date = renewalDate(resource).replaceAll('-', '')
-  const stamp = new Date().toISOString().replaceAll(/[-:]/g, '').replace(/\.\d+Z$/, 'Z')
   const summary = escapeCalendar(`${t(resource.kind === 'domain' ? 'Domain renewal' : 'Subscription billing')}: ${resource.name}`)
-  const calendar = [
-    'BEGIN:VCALENDAR',
-    'VERSION:2.0',
-    `PRODID:-//StackAtlas//Renewals//${language === 'pt-BR' ? 'PT' : 'EN'}`,
-    'CALSCALE:GREGORIAN',
+  return [
     'BEGIN:VEVENT',
     `UID:${resource.id}-${date}@stackatlas.local`,
     `DTSTAMP:${stamp}`,
@@ -219,7 +214,27 @@ export function exportReminder(resource: Renewal, t: Translator, language: Langu
     `DESCRIPTION:${summary}`,
     'END:VALARM',
     'END:VEVENT',
+  ]
+}
+
+export function renewalCalendar(resources: Renewal[], t: Translator, language: Language) {
+  const stamp = new Date().toISOString().replaceAll(/[-:]/g, '').replace(/\.\d+Z$/, 'Z')
+  return [
+    'BEGIN:VCALENDAR',
+    'VERSION:2.0',
+    `PRODID:-//StackAtlas//Renewals//${language === 'pt-BR' ? 'PT' : 'EN'}`,
+    'CALSCALE:GREGORIAN',
+    ...resources.flatMap((resource) => renewalEvent(resource, t, stamp)),
     'END:VCALENDAR',
+    '',
   ].map(foldCalendar).join('\r\n')
-  download(`${calendar}\r\n`, `stackatlas-${resource.id}.ics`, 'text/calendar;charset=utf-8')
+}
+
+export function exportReminder(resource: Renewal, t: Translator, language: Language) {
+  download(renewalCalendar([resource], t, language), `stackatlas-${resource.id}.ics`, 'text/calendar;charset=utf-8')
+}
+
+export function exportAllRenewals(resources: Renewal[], t: Translator, language: Language) {
+  if (!resources.length) return
+  download(renewalCalendar(resources, t, language), 'stackatlas-renewals.ics', 'text/calendar;charset=utf-8')
 }
