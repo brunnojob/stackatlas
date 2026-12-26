@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { kindLabels, environments, resourceNameLimit, type Resource, type Service } from './model'
-import { InfrastructureImportError, makeInfrastructureResources, type InfrastructureErrorCode, type readInfrastructureFile } from './infrastructureImport'
+import { InfrastructureImportError, makeInfrastructureResources, parsePastedInfrastructure, type InfrastructureErrorCode, type readInfrastructureFile } from './infrastructureImport'
 import { usePreferences } from './preferences'
 import type { Message } from './i18n'
 import { CloseButton, KindIcon, Modal } from './ui'
@@ -15,6 +15,44 @@ const errorMessages: Record<InfrastructureErrorCode, Message> = {
 
 export function infrastructureErrorMessage(error: unknown): Message {
   return error instanceof InfrastructureImportError ? errorMessages[error.code] : 'The infrastructure file could not be read.'
+}
+
+export function InfrastructurePaste({ close, preview }: {
+  close: () => void
+  preview: (result: Awaited<ReturnType<typeof parsePastedInfrastructure>>) => void
+}) {
+  const { t } = usePreferences()
+  const [reading, setReading] = useState(false)
+  const [error, setError] = useState<Message | null>(null)
+  const cancel = () => { if (!reading) close() }
+
+  return <Modal close={cancel} labelledBy="paste-heading">
+    <header>
+      <h2 id="paste-heading">{t('Paste configuration')}</h2>
+      <CloseButton onClick={cancel} />
+    </header>
+    <p>{t('Paste .env, package.json or Docker Compose text. Only variable names are used from .env files.')}</p>
+    <form onSubmit={async (event) => {
+      event.preventDefault()
+      if (reading) return
+      setReading(true)
+      try {
+        preview(await parsePastedInfrastructure(event.currentTarget.configText.value))
+      } catch (cause) {
+        setError(infrastructureErrorMessage(cause))
+        setReading(false)
+      }
+    }}>
+      <label className="field">{t('Configuration text')}
+        <textarea name="configText" autoFocus autoComplete="off" spellCheck={false} autoCapitalize="off" required rows={6} readOnly={reading} />
+      </label>
+      {error && <p role="alert" className="warning-text">{t(error)}</p>}
+      <div className="confirm-actions">
+        <button type="button" className="button" onClick={cancel} disabled={reading}>{t('Cancel')}</button>
+        <button type="submit" className="button primary" disabled={reading}>{t('Preview infrastructure import')}</button>
+      </div>
+    </form>
+  </Modal>
 }
 
 export function InfrastructurePreview({ preview, busy, close, add }: {

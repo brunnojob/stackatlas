@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { infrastructureFileLimit, makeInfrastructureResources, parseCompose, parseEnvExample, parsePackageJson, parseTerraformState, readInfrastructureFile } from '../src/infrastructureImport'
+import { infrastructureFileLimit, makeInfrastructureResources, parseCompose, parseEnvExample, parsePackageJson, parsePastedInfrastructure, parseTerraformState, readInfrastructureFile } from '../src/infrastructureImport'
 import { exportSchema } from '../src/model'
 
 const redact = 'SHOULD_NOT_APPEAR'
@@ -200,4 +200,25 @@ test('readInfrastructureFile routes package.json and .env.example by name', asyn
   const env = new File(['OPENAI_API_KEY=\n'], '.env.example')
   assert.deepEqual((await readInfrastructureFile(env)).nodes, [{ kind: 'service', name: 'OpenAI', serviceType: 'API' }])
   await assert.rejects(readInfrastructureFile(new File(['{}'], 'other.json')), { code: 'format' })
+})
+
+test('pasted env text uses only key names, even with comments, export and CRLF', async () => {
+  const text = ['# local', '', ' export POSTGRES_URL=' + redact, 'REDIS_URL=' + redact,
+    'REDIS_USER=' + redact, 'S3_BUCKET=' + redact, 'VERCEL=1', 'STRIPE_KEY=' + redact].join('\r\n')
+  const preview = await parsePastedInfrastructure(text)
+  assert.deepEqual(preview.nodes.map((node) => node.name), ['PostgreSQL', 'Redis', 'S3', 'Vercel', 'Stripe'])
+  assert.ok(!JSON.stringify(preview).includes(redact))
+})
+
+test('paste reuses package and Compose previews without importing configuration values', async () => {
+  const pkg = '  ' + JSON.stringify({ name: 'shop', dependencies: { pg: 'latest' } })
+  assert.deepEqual(await parsePastedInfrastructure(pkg), parsePackageJson(pkg))
+  const compose = '# demo\nservices:\n  cache:\n    image: redis\n    environment:\n      - REDIS_URL=' + redact
+  assert.deepEqual(await parsePastedInfrastructure(compose), { stack: 'Docker Compose', nodes: await parseCompose(compose) })
+})
+
+test('paste rejects invalid, empty and oversized input', async () => {
+  await assert.rejects(parsePastedInfrastructure('{bad'), { code: 'syntax' })
+  await assert.rejects(parsePastedInfrastructure('  \n# nothing'), { code: 'empty' })
+  await assert.rejects(parsePastedInfrastructure('REDIS_URL=' + 'é'.repeat(infrastructureFileLimit / 2)), { code: 'file-size' })
 })

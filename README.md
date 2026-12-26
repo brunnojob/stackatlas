@@ -70,6 +70,8 @@ Press `Cmd+K` on macOS or `Ctrl+K` on Windows and Linux, or select **Search**. F
 
 ### Import infrastructure locally
 
+Choose **Paste configuration** or press **Cmd/Ctrl+Shift+V** outside an editor to open the paste dialog. Paste `.env`, `package.json` or Docker Compose text and select **Preview infrastructure import**. Parsing runs locally. For `.env` only variable names are used. No clipboard permission is needed, and cancelling the preview leaves the workspace unchanged.
+
 Choose **Import infrastructure** and select a Docker Compose YAML file or a Terraform v4 `.tfstate` file (up to 1 MiB and 100 imported resources). Review the generated project and linked resources, choose an environment, then confirm **Add to workspace**. Import appends records without replacing existing entries; cancel makes no changes. Imported statuses start as paused because this does not monitor the resources.
 
 The importer reads declarations locally and does not run Compose or Terraform, resolve YAML aliases or includes, or save the source file, image names, environment variables, provider settings, outputs, or instance attributes. Keep original state files private: they may contain credentials, and declaration names are visible in the preview and in workspace exports. Terraform imports a subset of common AWS, Google Cloud and Azure databases, caches, functions and services. Edges connect the project to its generated resources; service-to-service dependencies and Terraform instance-level relationships are not imported.
