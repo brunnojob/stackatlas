@@ -83,7 +83,7 @@ Your workspace starts empty. Use **Add project** to add your own data, **Load St
 <details>
 <summary>Topology, renewals, and preferences</summary>
 
-The **Topology Canvas** shows the connections between projects and their dependencies. The **Database Map** shows which projects depend on each instance. **Domains & Subscriptions** tracks recurring costs, renewal dates, browser reminders, and calendar exports.
+The **Topology Canvas** shows the connections between projects and their dependencies. The **Database Map** shows which projects depend on each instance. **Domains & Subscriptions** tracks recurring costs, renewal dates, browser reminders, and calendar exports. **Export all renewals (.ics)** creates one calendar file offline for all domain and subscription dates from today onward, even when the 14-day filter is on.
 
 In **Topology Canvas**, open **Export** and choose **Export SVG** for a vector image or **Export PNG** for a 2× or 3× raster image. Set the padding and optionally use a transparent background. Choose a Mermaid direction (`flowchart LR` or `graph TD`) and select **Copy Mermaid** to copy the whole graph as a fenced Mermaid diagram for a README; it includes resource names and links, grouped by kind. Exports use the current theme and include the whole graph, regardless of pan or zoom. Export runs offline and includes node labels, visible summaries, and links, not private notes. Very large graphs can still be exported as SVG.
 

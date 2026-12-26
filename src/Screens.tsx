@@ -1,6 +1,6 @@
 import { ArrowRight, Bell, CalendarDays, CircleDollarSign, Clock3, Database, Layers3, Plus } from 'lucide-react'
 import { byRecentActivity, currencies, daysUntil, getStatus, isRenewal, kindLabels, renewalDate, type Currency, type Renewal, type Resource, type ResourceKind } from './model'
-import { exportReminder } from './files'
+import { exportAllRenewals, exportReminder } from './files'
 import { demoText } from './demo'
 import { displayChoice, renewalTiming } from './i18n'
 import { usePreferences } from './preferences'
@@ -85,8 +85,9 @@ export function Renewals({ resources, today, inspect, create, notifications, ena
   filterExpiring: boolean
   clearExpiringFilter: () => void
 }) {
-  const { t, currency, money } = usePreferences()
+  const { t, currency, money, language } = usePreferences()
   const allEntries = upcoming(resources)
+  const exportable = allEntries.filter((resource) => renewalDate(resource) >= today)
   const entries = filterExpiring ? allEntries.filter((resource) => daysUntil(renewalDate(resource), today) <= 14) : allEntries
   const annual = allEntries.reduce((sum, resource) => sum + (resource.kind === 'domain' ? resource.annualCost : resource.amount * (resource.cycle === 'Monthly' ? 12 : 1)), 0)
   const due = allEntries.filter((resource) => daysUntil(renewalDate(resource), today) <= 14)
@@ -107,6 +108,9 @@ export function Renewals({ resources, today, inspect, create, notifications, ena
           </select>
         </label>
         <p id="workspace-currency-help">{t('All recurring costs use this currency. Changing it keeps the saved amounts.')}</p>
+        <button type="button" className="button" disabled={!exportable.length} onClick={() => exportAllRenewals(exportable, t, language)}>
+          <CalendarDays size={16} aria-hidden />{t('Export all renewals (.ics)')}
+        </button>
       </div>
       <div className="renewal-stats">
         <div className="panel compact-stat"><span className="stat-symbol"><CircleDollarSign size={20} /></span><div><span>{t('Monthly equivalent')}</span><strong className="mono">{money(annual / 12)}</strong></div></div>
