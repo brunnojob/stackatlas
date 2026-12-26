@@ -1,5 +1,6 @@
 import Dexie, { type Table } from 'dexie'
 import { currencySchema, defaultCurrency, exportSchema, isRenewal, stripEmptyEndpoint, type Currency, type Database, type Domain, type Project, type Resource, type Service } from './model'
+import type { Backup } from './backupDiff'
 import { copyProjectStack } from './projectCopy'
 
 interface Workspace {
@@ -50,6 +51,18 @@ export function replaceWorkspace({ resources, currency }: { resources: Resource[
     if (onlyIfEmpty && workspace?.resources.length) return false
     await db.workspace.put({ id: 'workspace', resources: validated, currency: currency ?? workspace?.currency ?? defaultCurrency })
     await db.reminders.clear()
+    return true
+  })
+}
+
+export function restoreBackup(current: Backup, result: Backup, merge: boolean) {
+  const resources = validatedResources(result.resources)
+  return db.transaction('rw', db.workspace, db.reminders, async () => {
+    // Confirm the exact preview, including an empty workspace, before writing.
+    const stored = await readWorkspace()
+    if (stored?.currency !== current.currency || JSON.stringify(stored.resources) !== JSON.stringify(current.resources)) return false
+    await db.workspace.put({ id: 'workspace', resources, currency: result.currency })
+    if (!merge) await db.reminders.clear()
     return true
   })
 }

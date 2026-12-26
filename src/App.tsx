@@ -1,7 +1,7 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState, type ChangeEvent } from 'react'
 import { useLiveQuery } from 'dexie-react-hooks'
 import { ArrowDownToLine, ArrowUpRight, ArrowUpToLine, CalendarDays, Check, ClipboardPaste, ChevronDown, ChevronRight, Database, FlaskConical, FolderKanban, HardDrive, Keyboard, Languages, Link2, Network, Plus, RotateCcw, Search, SunMoon } from 'lucide-react'
-import { appendWorkspaceResources, deleteResource, duplicateProject, initializeWorkspace, readWorkspace, replaceWorkspace, saveResource, setWorkspaceCurrency } from './storage'
+import { appendWorkspaceResources, deleteResource, duplicateProject, initializeWorkspace, readWorkspace, replaceWorkspace, restoreBackup, saveResource, setWorkspaceCurrency } from './storage'
 import { defaultCurrency, kindLabels, localDate, makeResource, resourceKinds, type Currency, type Project, type Resource, type ResourceKind } from './model'
 import { makeDemo } from './demo'
 import { makePreset, presets } from './presets'
@@ -22,6 +22,8 @@ import { CloseButton, KindIcon, Modal } from './ui'
 import { shortcutGuide, viewShortcuts, workspaceShortcut } from './shortcuts'
 import type { CommandAction } from './CommandPalette'
 
+import { BackupPreview } from './BackupPreview'
+import type { Backup } from './backupDiff'
 import { readInfrastructureFile } from './infrastructureImport'
 import { infrastructureErrorMessage, InfrastructurePaste, InfrastructurePreview } from './InfrastructurePreview'
 
@@ -115,6 +117,7 @@ function WorkspaceApp({ query }: { query: WorkspaceQuery | undefined }) {
   const [quickLog, setQuickLog] = useState<Project | null>(null)
   const [viewFocus, setViewFocus] = useState<{ view: 'topology' | 'projects'; id: string } | null>(null)
   const [confirmation, setConfirmation] = useState<{ title: Message; detail: Message; label: Message; replacement: WorkspaceReplacement; message: Message; destructive?: boolean; after?: () => void } | null>(null)
+  const [backupPreview, setBackupPreview] = useState<{ current: Backup; backup: Backup } | null>(null)
   const [snapshotPreview, setSnapshotPreview] = useState<Snapshot | null>(null)
   const [toast, setToast] = useState<{ message: Message; error?: boolean; backupError?: unknown } | null>(null)
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false)
@@ -140,7 +143,7 @@ function WorkspaceApp({ query }: { query: WorkspaceQuery | undefined }) {
   const resources = query?.workspace?.resources ?? emptyResources
   const ready = Boolean(query?.workspace && !query.error)
   const passphraseDialogOpen = encryptExport || Boolean(decrypting)
-  const canSearch = ready && !busy && !selection && !quickLog && !showTemplates && !confirmation && !showShortcuts && !pasting && !infrastructurePreview && !passphraseDialogOpen
+  const canSearch = ready && !busy && !selection && !quickLog && !showTemplates && !backupPreview && !confirmation && !showShortcuts && !pasting && !infrastructurePreview && !passphraseDialogOpen
   const today = localDate(new Date(now))
   const active = views[view]
 
@@ -323,16 +326,35 @@ function WorkspaceApp({ query }: { query: WorkspaceQuery | undefined }) {
     }
   }
 
+  async function confirmBackup(result: Backup, merge: boolean) {
+    if (!backupPreview || busy) return
+    setBusy(true)
+    try {
+      if (!await restoreBackup(backupPreview.current, result, merge)) {
+        setToast({ message: 'The workspace changed. Open the backup again to review the latest changes.', error: true })
+        return
+      }
+      if (!merge) setLayoutHistory(createHistory(new Map()))
+      setSelection(null)
+      setViewFocus(null)
+      setToast({ message: 'Workspace imported' })
+    } catch {
+      setToast({ message: 'The browser could not update this workspace.', error: true })
+    } finally {
+      setBackupPreview(null)
+      setBusy(false)
+    }
+  }
+
   async function importFile(event: ChangeEvent<HTMLInputElement>) {
     const file = event.target.files?.[0]
     event.target.value = ''
-    if (!file) return
+    if (!file || busy || !ready || backupPreview || decrypting) return
 
+    setBusy(true)
     try {
       const imported = await readBackup(file)
-      // No pre-read: replaceWorkspace re-checks emptiness inside its read-write
-      // transaction, so a record saved in another tab meanwhile is not silently overwritten.
-      await replace(imported, 'Workspace imported', () => setConfirmation({ title: 'Import this backup?', detail: 'This backup will replace your saved workspace with {count} resources in {currency}.', label: 'Import JSON', replacement: imported, message: 'Workspace imported' }))
+      setBackupPreview({ current: { resources, currency }, backup: imported })
     } catch (error) {
       if (error instanceof EncryptedBackupError) {
         setDecrypting({ backup: error.backup, fileName: file.name })
@@ -341,6 +363,8 @@ function WorkspaceApp({ query }: { query: WorkspaceQuery | undefined }) {
         return
       }
       setToast({ message: 'Import failed. {detail}', error: true, backupError: error })
+    } finally {
+      setBusy(false)
     }
   }
 
@@ -349,11 +373,7 @@ function WorkspaceApp({ query }: { query: WorkspaceQuery | undefined }) {
     setBusy(true)
     try {
       const imported = await readBackupFile(new File([JSON.stringify(decrypting.backup)], decrypting.fileName, { type: 'application/json' }), decryptPassphrase)
-      // Atomic: replaceWorkspace checks emptiness inside the same read-write
-      // transaction that replaces the workspace. A concurrent write queued after
-      // decryption (or after any earlier read) is therefore seen inside that
-      // transaction, kept intact, and surfaced via the confirmation callback.
-      await replace(imported, 'Workspace imported', () => setConfirmation({ title: 'Import this backup?', detail: 'This backup will replace your saved workspace with {count} resources in {currency}.', label: 'Import JSON', replacement: imported, message: 'Workspace imported' }))
+      setBackupPreview({ current: { resources, currency }, backup: imported })
       setDecrypting(null)
       setDecryptPassphrase('')
       setDecryptError(null)
@@ -447,7 +467,7 @@ function WorkspaceApp({ query }: { query: WorkspaceQuery | undefined }) {
   async function importSnapshot() {
     if (!snapshotPreview || busy) return
     const replacement = { resources: snapshotPreview.resources, currency: snapshotPreview.currency }
-    // No pre-read of the rendered resources: like JSON import, replaceWorkspace
+    // No pre-read of the rendered resources: replaceWorkspace
     // re-checks emptiness inside its read-write transaction, so data saved
     // after the preview opened (before the view reflects it) is kept intact
     // and surfaced via the confirmation callback instead of being replaced
@@ -692,6 +712,7 @@ function WorkspaceApp({ query }: { query: WorkspaceQuery | undefined }) {
       {infrastructurePreview && <InfrastructurePreview preview={infrastructurePreview.data}
         projects={infrastructurePreview.pasteProjectId === undefined ? undefined : resources.filter((resource) => resource.kind === 'project')}
         initialProjectId={infrastructurePreview.pasteProjectId} busy={busy} close={() => { if (!busy) setInfrastructurePreview(null) }} add={(additions, projectId) => void appendInfrastructure(additions, projectId)} />}
+      {backupPreview && <BackupPreview {...backupPreview} busy={busy} close={() => { if (!busy) setBackupPreview(null) }} confirm={confirmBackup} />}
       {confirmation && <Modal close={() => { if (!busy) setConfirmation(null) }} labelledBy="confirm-heading">
         <header><h2 id="confirm-heading">{t(confirmation.title)}</h2><CloseButton onClick={() => { if (!busy) setConfirmation(null) }} /></header>
         <p>{t(confirmation.detail, { count: confirmation.replacement.resources.length, currency: confirmation.replacement.currency ?? currency })}</p>
@@ -711,7 +732,7 @@ function WorkspaceApp({ query }: { query: WorkspaceQuery | undefined }) {
         <p className="muted">{decrypting.fileName}</p>
         <label className="field"><span>{t('Passphrase')}</span><input type="password" autoComplete="current-password" value={decryptPassphrase} disabled={busy} onChange={(event) => { setDecryptPassphrase(event.target.value); setDecryptError(null) }} /></label>
         {decryptError && <p className="notice" role="alert">{t(decryptError)}</p>}
-        <div className="confirm-actions"><button type="button" className="button" disabled={busy} onClick={() => { setDecrypting(null); setDecryptError(null) }}>{t('Cancel')}</button><button type="button" className="button primary" disabled={busy} onClick={() => void confirmEncryptedImport()}>{t('Import JSON')}</button></div>
+        <div className="confirm-actions"><button type="button" className="button" disabled={busy} onClick={() => { setDecrypting(null); setDecryptError(null) }}>{t('Cancel')}</button><button type="button" className="button primary" disabled={busy} onClick={() => void confirmEncryptedImport()}>{t('Preview backup')}</button></div>
       </Modal>}
       {toast && <div className="toast" role={toast.error ? 'alert' : 'status'}>{!toast.error && <Check size={17} />}<span>{t(toast.message, { detail: describeBackupError(toast.backupError, t) })}</span><CloseButton onClick={() => setToast(null)} /></div>}
     </div>
