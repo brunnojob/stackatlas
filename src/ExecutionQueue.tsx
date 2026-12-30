@@ -161,12 +161,11 @@ export function ExecutionQueue({ resources, queueOrder, reorderProject, today, n
       {activityFilters.map((choice) => <button className="button" type="button" key={choice} aria-pressed={activity === choice}
         onClick={() => { clearDrag(); setActivity(choice) }}>{t(choice)} <span className="mono">{projects.filter((project) => queueFilterMatches(project, filter) && activityFilterMatches(project, choice, now)).length}</span></button>)}
     </div>
-    {activity !== 'All' && !visible.length && <p role="status" className="empty-inline">{t('No projects match these filters.')}</p>}
     {message && <p role="alert" className="empty-inline">{message}</p>}
     <div className="kanban" data-queue-filter={filter}>
     {queueLanes.map(({ title, statuses }) => {
       const items = visible.filter((project) => statuses.some((status) => status === project.status))
-      if (filter !== 'All' && !items.length) return null
+      if ((filter !== 'All' || activity !== 'All') && !items.length) return null
       return <section className="panel kanban-column" key={title}>
         <header className="panel-header"><h2>{t(title)}</h2><span className="panel-count mono">{items.length}</span></header>
         <div className="kanban-cards">
@@ -205,7 +204,7 @@ export function ExecutionQueue({ resources, queueOrder, reorderProject, today, n
         </div>
       </section>
     })}
-    {!visible.length && <p className="empty-inline">{t('No projects match this filter.')}</p>}
+    {!visible.length && <p role="status" className="empty-inline">{activity === 'All' ? t('No projects match this filter.') : t('No projects match these filters.')}</p>}
   </div>
   </>
 }
