@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { infrastructureFileLimit, makeInfrastructureResources, parseCompose, parseDockerfile, parseDrizzleSchema, parseEnvExample, parsePackageJson, parsePastedInfrastructure, parsePrismaSchema, parseSqlAlchemyModels, parseTerraformState, readInfrastructureFile } from '../src/infrastructureImport'
+import { infrastructureFileLimit, isPastedDependencyManifest, makeInfrastructureResources, parseCompose, parseDockerfile, parseDrizzleSchema, parseEnvExample, parsePackageJson, parsePastedInfrastructure, parsePrismaSchema, parsePyprojectToml, parseSqlAlchemyModels, parseTerraformState, readInfrastructureFile, supportsDevDependencyToggle } from '../src/infrastructureImport'
 import { exportSchema } from '../src/model'
 
 const redact = 'SHOULD_NOT_APPEAR'
@@ -94,7 +94,7 @@ test('Terraform deduplicates within one module without merging names across modu
 })
 
 test('package.json detection maps frameworks to the stack and SDKs to linked resources', () => {
-  const detected = parsePackageJson(JSON.stringify({
+  const manifest = JSON.stringify({
     name: '@acme/shop-web',
     scripts: { postinstall: redact },
     dependencies: {
@@ -102,19 +102,72 @@ test('package.json detection maps frameworks to the stack and SDKs to linked res
       ioredis: '5.0.0', bullmq: '5.0.0', 'left-pad': '1.0.0',
     },
     devDependencies: { prisma: '6.0.0', typescript: '5.0.0' },
-  }))
+  })
+  const detected = parsePackageJson(manifest)
   assert.equal(detected.projectName, 'shop-web')
-  assert.equal(detected.stack, 'Next.js + React + Prisma + TypeScript')
+  assert.equal(detected.stack, 'Next.js + React + Prisma')
   assert.deepEqual(detected.nodes, [
     { kind: 'service', name: 'Stripe', serviceType: 'API' },
     { kind: 'service', name: 'Redis', serviceType: 'Cache' },
     { kind: 'service', name: 'BullMQ', serviceType: 'Worker' },
   ])
+  const withDev = parsePackageJson(manifest, { includeDev: true })
+  assert.equal(withDev.stack, 'Next.js + React + Prisma + TypeScript')
+  assert.deepEqual(withDev.nodes, detected.nodes)
   const resources = makeInfrastructureResources(detected.nodes, detected.projectName!, detected.stack, 'Local')
   assert.ok(exportSchema.safeParse({ format: 'stackatlas', version: 1, exportedAt: new Date().toISOString(), resources }).success)
   assert.ok(!JSON.stringify(resources).includes(redact))
   assert.throws(() => parsePackageJson('{'), { code: 'syntax' })
   assert.throws(() => parsePackageJson('{"dependencies":{"left-pad":"1.0.0"}}'), { code: 'empty' })
+})
+
+test('package.json excludes devDependencies unless opted in and keeps private metadata out of output', () => {
+  const manifest = JSON.stringify({
+    name: 'billing-api',
+    publishConfig: { registry: `https://token:${redact}@registry.example/` },
+    repository: { url: `https://user:${redact}@git.example/repo.git` },
+    scripts: { start: `node index.js --token=${redact}` },
+    dependencies: {
+      express: `git+https://user:${redact}@git.example/express.git`,
+      '@private/secret-pkg': '1.0.0',
+    },
+    devDependencies: {
+      typescript: '5.8.0',
+      vite: '6.0.0',
+      bullmq: '5.0.0',
+      vitest: '3.0.0',
+    },
+  })
+  const runtimeOnly = parsePackageJson(manifest)
+  assert.deepEqual(runtimeOnly, { stack: 'Express', nodes: [], projectName: 'billing-api' })
+  assert.ok(!JSON.stringify(runtimeOnly).includes(redact))
+  assert.ok(!JSON.stringify(runtimeOnly).includes('registry.example'))
+  assert.ok(!JSON.stringify(runtimeOnly).includes('secret-pkg'))
+
+  const withDev = parsePackageJson(manifest, { includeDev: true })
+  assert.deepEqual(withDev, {
+    stack: 'Express + TypeScript + Vite',
+    nodes: [{ kind: 'service', name: 'BullMQ', serviceType: 'Worker' }],
+    projectName: 'billing-api',
+  })
+  assert.ok(!JSON.stringify(withDev).includes(redact))
+
+  // Dev-only package.json (with or without name) is empty by default and succeeds when opted in.
+  const devOnly = JSON.stringify({ devDependencies: { typescript: '5.8.0', pg: '8.13.0' } })
+  assert.throws(() => parsePackageJson(devOnly), { code: 'empty' })
+  assert.deepEqual(parsePackageJson(devOnly, { includeDev: true }), {
+    stack: 'TypeScript',
+    nodes: [{ kind: 'database', name: 'PostgreSQL', engine: 'PostgreSQL' }],
+    projectName: undefined,
+  })
+
+  // peerDependencies stay part of runtime detection, while unsafe names are never copied.
+  const peer = parsePackageJson(JSON.stringify({
+    name: `https://user:${redact}@example.com/pkg`,
+    peerDependencies: { react: '19.0.0' },
+  }))
+  assert.deepEqual(peer, { stack: 'React', nodes: [], projectName: undefined })
+  assert.ok(!JSON.stringify(peer).includes(redact))
 })
 
 test('package.json detection ignores dependencies named like inherited Object properties', () => {
@@ -409,4 +462,256 @@ test('ORM schemas are recognized by file name and their tables are saved in the 
   const resources = makeInfrastructureResources(nodes, 'Sample', stack, 'Local')
   assert.match(resources[1].notes, /^Tables: Model0, Model1, /)
   assert.ok(exportSchema.safeParse({ format: 'stackatlas', version: 1, exportedAt: new Date().toISOString(), resources }).success)
+})
+
+test('pyproject.toml detection parses PEP 508 extras, constraints, markers, comments and multiline arrays', () => {
+  const detected = parsePyprojectToml(`
+# Service manifest
+[project]
+name = "payments-api"
+version = "0.2.0"
+dependencies = [
+  # "mysqlclient>=2.0", ] commented out!
+  "FastAPI[standard,all]>=0.115.0,<1.0", # inline comment with ] and "pymongo"
+  'SQLAlchemy[asyncio] ~= 2.0 ; python_version >= "3.11" and sys_platform != "win32"',
+  "psycopg2_binary==2.9.9",
+  "redis[hiredis]>=5.0",
+  "celery[redis]>=5.4",
+  "pydantic>=2.0",
+]
+`)
+  assert.deepEqual(detected, {
+    projectName: 'payments-api',
+    stack: 'FastAPI + SQLAlchemy',
+    nodes: [
+      { kind: 'database', name: 'PostgreSQL', engine: 'PostgreSQL' },
+      { kind: 'service', name: 'Redis', serviceType: 'Cache' },
+      { kind: 'service', name: 'Celery', serviceType: 'Worker' },
+    ],
+  })
+  const resources = makeInfrastructureResources(detected.nodes, detected.projectName!, detected.stack, 'Local')
+  assert.ok(exportSchema.safeParse({ format: 'stackatlas', version: 1, exportedAt: new Date().toISOString(), resources }).success)
+
+  // Node-only manifests fall back to Python for stack metadata.
+  assert.deepEqual(parsePyprojectToml('[project]\nname = "worker"\ndependencies = ["psycopg[binary]>=3.2", "redis>=5"]'), {
+    projectName: 'worker',
+    stack: 'Python',
+    nodes: [
+      { kind: 'database', name: 'PostgreSQL', engine: 'PostgreSQL' },
+      { kind: 'service', name: 'Redis', serviceType: 'Cache' },
+    ],
+  })
+
+  // Dotted root keys and Poetry runtime dependencies work while skipping python and optional entries.
+  assert.deepEqual(parsePyprojectToml('project.name = "dotted"\nproject.dependencies = ["django (==5.1)", "django-redis>=5"]'), {
+    projectName: 'dotted',
+    stack: 'Django',
+    nodes: [{ kind: 'service', name: 'Redis', serviceType: 'Cache' }],
+  })
+  assert.deepEqual(parsePyprojectToml(`
+[tool.poetry]
+name = "poetry-api"
+[tool.poetry.dependencies]
+python = "^3.12"
+fastapi = { version = "^0.115", extras = ["standard"] }
+pymongo = { version = "^4.0", optional = true }
+asyncpg = "^0.30"
+`), {
+    projectName: 'poetry-api',
+    stack: 'FastAPI',
+    nodes: [{ kind: 'database', name: 'PostgreSQL', engine: 'PostgreSQL' }],
+  })
+})
+
+test('pyproject.toml excludes dev groups by default and includes them only when opted in', () => {
+  const manifest = `
+[project]
+name = "orders-api"
+dependencies = ["fastapi>=0.115"]
+
+[project.optional-dependencies]
+dev = ["pytest>=8", "ruff", "sqlalchemy>=2.0"]
+mysql = ["pymysql>=1.1"]
+
+[dependency-groups]
+test = [{ include-group = "lint" }, "redis>=5.0", "mypy>=1.11"]
+lint = ["ruff>=0.8"]
+
+[tool.poetry.group.dev.dependencies]
+celery = "^5.4"
+
+[tool.uv]
+dev-dependencies = ["prisma>=0.15"]
+`
+  assert.deepEqual(parsePyprojectToml(manifest), {
+    projectName: 'orders-api',
+    stack: 'FastAPI',
+    nodes: [],
+  })
+  assert.deepEqual(parsePyprojectToml(manifest, { includeDev: true }), {
+    projectName: 'orders-api',
+    stack: 'FastAPI + SQLAlchemy + Prisma',
+    nodes: [
+      { kind: 'service', name: 'Redis', serviceType: 'Cache' },
+      { kind: 'service', name: 'Celery', serviceType: 'Worker' },
+    ],
+  })
+
+  // Dev-only pyproject.toml is rejected as empty unless opted in.
+  const devOnly = '[dependency-groups]\ndev = ["fastapi>=0.115", "pytest>=8"]\n'
+  assert.throws(() => parsePyprojectToml(devOnly), { code: 'empty' })
+  assert.deepEqual(parsePyprojectToml(devOnly, { includeDev: true }), {
+    projectName: undefined,
+    stack: 'FastAPI',
+    nodes: [],
+  })
+})
+
+test('pyproject.toml isolates sections, ignores inherited Object properties and never copies secrets or scripts', () => {
+  const manifest = `
+[tool.notes]
+example = """
+[project]
+name = "${redact}"
+dependencies = ["django>=5.0", "redis>=5.0"]
+"""
+literal = '''
+[project]
+dependencies = ["flask>=3.0"]
+'''
+
+[__proto__]
+dependencies = ["redis>=5.0"]
+
+[constructor]
+dependencies = ["pymongo>=4.0"]
+
+[project]
+name = "https://user:${redact}@example.com/private"
+description = "Uses ${redact} and [project]"
+dependencies = [
+  "constructor>=1.0",
+  "toString>=1.0",
+  "hasOwnProperty>=1.0",
+  "__proto__>=1.0",
+  "valueOf>=1.0",
+  "private-internal-pkg @ https://user:${redact}@registry.example/pkg.whl",
+  "fastapi @ https://user:${redact}@registry.example/fastapi.whl#sha256=${redact} ; sys_platform == 'linux'",
+]
+
+[project.scripts]
+serve = "uvicorn app:main --api-key ${redact}"
+
+[project.urls]
+Homepage = "https://user:${redact}@internal.example/"
+
+[[tool.uv.index]]
+url = "https://token:${redact}@pypi.internal.example/simple"
+`
+  const detected = parsePyprojectToml(manifest)
+  assert.deepEqual(detected, { projectName: undefined, stack: 'FastAPI', nodes: [] })
+  const resources = makeInfrastructureResources(detected.nodes, 'Safe', detected.stack, 'Local')
+  assert.ok(exportSchema.safeParse({ format: 'stackatlas', version: 1, exportedAt: new Date().toISOString(), resources }).success)
+  assert.doesNotMatch(JSON.stringify({ detected, resources }), new RegExp(`${redact}|registry\\.example|internal\\.example|private-internal-pkg|uvicorn`))
+
+  // Inherited-property dependency names alone produce empty rather than resources.
+  assert.throws(() => parsePyprojectToml('[project]\ndependencies = ["constructor>=1.0", "__proto__>=1.0"]'), { code: 'empty' })
+})
+
+test('pyproject.toml rejects malformed, unsupported and oversized TOML safely', () => {
+  for (const badSyntax of [
+    '[project',
+    '[project] trailing',
+    '[project]\ndependencies = ["fastapi"',
+    '[project]\ndependencies = ["fastapi" "redis"]',
+    '[project]\ndependencies = ["fastapi\n"]',
+    '[project]\nname = "\\q"',
+    '[project]\nname = "\\x41"',
+    '[project]\nmeta = { a = 1,\n b = 2 }',
+    '[project]\nmeta = { a = 1, }',
+    '[project]\nname = "a"\n[project]\nversion = "1"',
+    '[project]\nname = "a"\nname = "b"',
+    '[project]\ndependencies = fastapi',
+    '[project]\nnested = ' + '['.repeat(20) + ']'.repeat(20),
+  ]) {
+    assert.throws(() => parsePyprojectToml(badSyntax), { code: 'syntax' }, badSyntax)
+  }
+
+  for (const badFormat of [
+    '',
+    '[server]\nhost = "localhost"',
+    '[package]\nname = "my-crate"',
+    '[project]\ndependencies = "fastapi>=0.115"',
+    '[project.dependencies]\nfastapi = "^0.115"',
+    '[project]\noptional-dependencies = ["dev"]',
+  ]) {
+    assert.throws(() => parsePyprojectToml(badFormat), { code: 'format' }, badFormat)
+  }
+
+  // Non-PEP-508 URLs, flags and non-string items are ignored safely without leaking strings.
+  assert.throws(() => parsePyprojectToml(`[project]\ndependencies = [123, "https://user:${redact}@example.com/pkg.whl", "-e ./local"]`), { code: 'empty' })
+
+  // Oversized UTF-8 input is rejected before parsing.
+  assert.throws(() => parsePyprojectToml('ž'.repeat(infrastructureFileLimit / 2 + 1)), { code: 'file-size' })
+
+  // Many frameworks stay within the 160-character project stack limit.
+  const kitchenSink = parsePyprojectToml(`[project]\nname = "many"\ndependencies = [${[
+    'fastapi', 'django', 'djangorestframework', 'flask', 'starlette', 'litestar', 'sanic',
+    'aiohttp', 'tornado', 'streamlit', 'gradio', 'sqlalchemy', 'sqlmodel', 'tortoise-orm', 'peewee', 'prisma',
+  ].map((pkg) => `"${pkg}"`).join(', ')}]`)
+  assert.ok(kitchenSink.stack.length <= 160, `stack label is ${kitchenSink.stack.length} characters`)
+  assert.ok(kitchenSink.stack.endsWith(' + more'))
+  const resources = makeInfrastructureResources(kitchenSink.nodes, kitchenSink.projectName!, kitchenSink.stack, 'Local')
+  assert.ok(exportSchema.safeParse({ format: 'stackatlas', version: 1, exportedAt: new Date().toISOString(), resources }).success)
+})
+
+test('file and paste routes support pyproject.toml and opt-in dev dependencies while rejecting unsupported files', async () => {
+  const pyText = '[project]\nname = "py-svc"\ndependencies = ["fastapi>=0.115", "psycopg[binary]>=3.2"]\n[dependency-groups]\ndev = ["redis>=5.0"]\n'
+  const pyFile = new File([pyText], 'PyProject.toml')
+  assert.deepEqual(await readInfrastructureFile(pyFile), {
+    projectName: 'py-svc',
+    stack: 'FastAPI',
+    nodes: [{ kind: 'database', name: 'PostgreSQL', engine: 'PostgreSQL' }],
+  })
+  assert.deepEqual(await readInfrastructureFile(pyFile, { includeDev: true }), {
+    projectName: 'py-svc',
+    stack: 'FastAPI',
+    nodes: [
+      { kind: 'database', name: 'PostgreSQL', engine: 'PostgreSQL' },
+      { kind: 'service', name: 'Redis', serviceType: 'Cache' },
+    ],
+  })
+
+  // Size limit is enforced before reading pyproject.toml.
+  const largePy = { name: 'pyproject.toml', size: infrastructureFileLimit + 1, text: () => assert.fail('must not read the file') }
+  await assert.rejects(() => readInfrastructureFile(largePy as unknown as File), { code: 'file-size' })
+
+  // Other .toml filenames stay rejected.
+  for (const name of ['Cargo.toml', 'other.toml', 'pyproject.toml.bak']) {
+    await assert.rejects(() => readInfrastructureFile(new File([pyText], name)), { code: 'format' }, name)
+  }
+
+  // Package.json file route also honors dev opt-in.
+  const pkgFile = new File([JSON.stringify({ name: 'api', dependencies: { express: '4.19.0' }, devDependencies: { typescript: '5.8.0' } })], 'package.json')
+  assert.equal((await readInfrastructureFile(pkgFile)).stack, 'Express')
+  assert.equal((await readInfrastructureFile(pkgFile, { includeDev: true })).stack, 'Express + TypeScript')
+
+  // Paste routing handles pyproject.toml (including comments and dotted root keys) and dev opt-in.
+  const pastedPy = `# comment\n${pyText}`
+  assert.deepEqual(await parsePastedInfrastructure(pastedPy), parsePyprojectToml(pastedPy))
+  assert.deepEqual(await parsePastedInfrastructure(pastedPy, { includeDev: true }), parsePyprojectToml(pastedPy, { includeDev: true }))
+  assert.equal((await parsePastedInfrastructure('project.dependencies = ["fastapi"]')).stack, 'FastAPI')
+  assert.equal((await parsePastedInfrastructure('{"dependencies":{"express":"4.0.0"},"devDependencies":{"typescript":"5.0.0"}}')).stack, 'Express')
+  assert.equal((await parsePastedInfrastructure('{"dependencies":{"express":"4.0.0"},"devDependencies":{"typescript":"5.0.0"}}', { includeDev: true })).stack, 'Express + TypeScript')
+
+  // Dev-toggle helpers identify dependency manifests accurately.
+  assert.equal(supportsDevDependencyToggle('package.json'), true)
+  assert.equal(supportsDevDependencyToggle('PyProject.toml'), true)
+  assert.equal(supportsDevDependencyToggle('Cargo.toml'), false)
+  assert.equal(supportsDevDependencyToggle('docker-compose.yml'), false)
+  assert.equal(isPastedDependencyManifest('  {"dependencies":{}}'), true)
+  assert.equal(isPastedDependencyManifest('# comment\n[project]\ndependencies = []'), true)
+  assert.equal(isPastedDependencyManifest('project.dependencies = []'), true)
+  assert.equal(isPastedDependencyManifest('services:\n  web:\n    image: redis'), false)
+  assert.equal(isPastedDependencyManifest('REDIS_URL=redis://localhost'), false)
 })

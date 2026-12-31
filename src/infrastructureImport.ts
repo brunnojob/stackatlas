@@ -159,6 +159,7 @@ const stackImages = new Map<string, string>([
 ])
 
 type Detected = { stack: string; nodes: NodeSpec[]; projectName?: string }
+export type DependencyImportOptions = { includeDev?: boolean }
 
 /**
  * Frameworks and ORMs become the project's stack label; database technologies
@@ -201,6 +202,56 @@ const packageNodes = new Map<string, NodeSpec>([
   ['firebase-admin', { kind: 'service', name: 'Firebase', serviceType: 'API' }],
 ])
 
+/** PEP 503-normalized Python framework and ORM names mapped to allowlisted stack labels. */
+const pythonStackPackages = new Map<string, string>([
+  ['fastapi', 'FastAPI'], ['django', 'Django'], ['djangorestframework', 'Django REST Framework'],
+  ['flask', 'Flask'], ['starlette', 'Starlette'], ['litestar', 'Litestar'], ['sanic', 'Sanic'],
+  ['aiohttp', 'aiohttp'], ['tornado', 'Tornado'], ['streamlit', 'Streamlit'], ['gradio', 'Gradio'],
+  ['sqlalchemy', 'SQLAlchemy'], ['sqlmodel', 'SQLModel'], ['flask-sqlalchemy', 'SQLAlchemy'],
+  ['tortoise-orm', 'Tortoise ORM'], ['peewee', 'Peewee'], ['prisma', 'Prisma'],
+])
+
+/** PEP 503-normalized Python database driver and service SDK names mapped to allowlisted nodes. */
+const pythonPackageNodes = new Map<string, NodeSpec>([
+  ['psycopg', { kind: 'database', name: 'PostgreSQL', engine: 'PostgreSQL' }],
+  ['psycopg-binary', { kind: 'database', name: 'PostgreSQL', engine: 'PostgreSQL' }],
+  ['psycopg2', { kind: 'database', name: 'PostgreSQL', engine: 'PostgreSQL' }],
+  ['psycopg2-binary', { kind: 'database', name: 'PostgreSQL', engine: 'PostgreSQL' }],
+  ['asyncpg', { kind: 'database', name: 'PostgreSQL', engine: 'PostgreSQL' }],
+  ['pg8000', { kind: 'database', name: 'PostgreSQL', engine: 'PostgreSQL' }],
+  ['pymysql', { kind: 'database', name: 'MySQL', engine: 'MySQL' }],
+  ['mysqlclient', { kind: 'database', name: 'MySQL', engine: 'MySQL' }],
+  ['mysql-connector-python', { kind: 'database', name: 'MySQL', engine: 'MySQL' }],
+  ['aiomysql', { kind: 'database', name: 'MySQL', engine: 'MySQL' }],
+  ['mariadb', { kind: 'database', name: 'MariaDB', engine: 'MariaDB' }],
+  ['pymongo', { kind: 'database', name: 'MongoDB', engine: 'MongoDB' }],
+  ['motor', { kind: 'database', name: 'MongoDB', engine: 'MongoDB' }],
+  ['mongoengine', { kind: 'database', name: 'MongoDB', engine: 'MongoDB' }],
+  ['aiosqlite', { kind: 'database', name: 'SQLite', engine: 'SQLite' }],
+  ['supabase', { kind: 'database', name: 'Supabase', engine: 'Supabase' }],
+  ['redis', { kind: 'service', name: 'Redis', serviceType: 'Cache' }],
+  ['aioredis', { kind: 'service', name: 'Redis', serviceType: 'Cache' }],
+  ['django-redis', { kind: 'service', name: 'Redis', serviceType: 'Cache' }],
+  ['upstash-redis', { kind: 'service', name: 'Upstash Redis', serviceType: 'Cache' }],
+  ['celery', { kind: 'service', name: 'Celery', serviceType: 'Worker' }],
+  ['dramatiq', { kind: 'service', name: 'Dramatiq', serviceType: 'Worker' }],
+  ['rq', { kind: 'service', name: 'RQ', serviceType: 'Worker' }],
+  ['arq', { kind: 'service', name: 'ARQ', serviceType: 'Worker' }],
+  ['huey', { kind: 'service', name: 'Huey', serviceType: 'Worker' }],
+  ['temporalio', { kind: 'service', name: 'Temporal', serviceType: 'Worker' }],
+  ['stripe', { kind: 'service', name: 'Stripe', serviceType: 'API' }],
+  ['openai', { kind: 'service', name: 'OpenAI', serviceType: 'API' }],
+  ['anthropic', { kind: 'service', name: 'Anthropic', serviceType: 'API' }],
+  ['sentry-sdk', { kind: 'service', name: 'Sentry', serviceType: 'API' }],
+  ['resend', { kind: 'service', name: 'Resend', serviceType: 'API' }],
+  ['sendgrid', { kind: 'service', name: 'SendGrid', serviceType: 'API' }],
+  ['twilio', { kind: 'service', name: 'Twilio', serviceType: 'API' }],
+  ['firebase-admin', { kind: 'service', name: 'Firebase', serviceType: 'API' }],
+  ['boto3', { kind: 'service', name: 'AWS', serviceType: 'API' }],
+  ['aioboto3', { kind: 'service', name: 'AWS', serviceType: 'API' }],
+  ['clerk-backend-api', { kind: 'service', name: 'Clerk', serviceType: 'API' }],
+])
+
 /** Key-name prefixes only; values from an env file are never read or stored. */
 const envPrefixes: [RegExp, NodeSpec][] = [
   [/^(DATABASE_URL|POSTGRES_|PGHOST|PGDATABASE)/, { kind: 'database', name: 'PostgreSQL', engine: 'PostgreSQL' }],
@@ -241,7 +292,7 @@ function checkSize(text: string) {
  * preview only ever shows a stack value that saving will accept. Labels that
  * do not fit are summarized as "+ more" instead of failing the save.
  */
-function stackLabel(labels: string[]): string {
+function stackLabel(labels: string[], fallback = 'Node.js'): string {
   const unique = [...new Set(labels)]
   const joined = unique.join(' + ')
   if (joined.length <= shortTextLimit) return joined
@@ -252,28 +303,548 @@ function stackLabel(labels: string[]): string {
     if (candidate.length + suffix.length > shortTextLimit) break
     kept.push(label)
   }
-  return kept.length ? `${kept.join(' + ')}${suffix}` : 'Node.js'
+  return kept.length ? `${kept.join(' + ')}${suffix}` : fallback
 }
 
-/** Read dependency names only; scripts, versions and registry URLs are never copied. */
-export function parsePackageJson(text: string): Detected {
+/** Read dependency names only; scripts, versions and registry URLs are never copied. Dev dependencies are excluded unless opted in. */
+export function parsePackageJson(text: string, options?: DependencyImportOptions): Detected {
   checkSize(text)
   let parsed: unknown
   try { parsed = JSON.parse(text) } catch { throw new InfrastructureImportError('syntax') }
   const pkg = object(parsed)
   if (!pkg) throw new InfrastructureImportError('format')
+  const includeDev = options?.includeDev ?? false
+  const hasDependencyGroup = ['dependencies', 'devDependencies', 'peerDependencies', 'optionalDependencies']
+    .some((field) => Object.hasOwn(pkg, field) && object(pkg[field]) !== undefined)
+  const fields = includeDev ? ['dependencies', 'peerDependencies', 'devDependencies'] : ['dependencies', 'peerDependencies']
   const deps = new Set<string>()
-  for (const field of ['dependencies', 'devDependencies', 'peerDependencies']) {
-    const group = object(pkg[field])
+  for (const field of fields) {
+    const group = Object.hasOwn(pkg, field) ? object(pkg[field]) : undefined
     if (group) for (const dep of Object.keys(group)) deps.add(dep)
   }
-  if (!deps.size && typeof pkg.name !== 'string') throw new InfrastructureImportError('format')
+  const hasName = Object.hasOwn(pkg, 'name') && typeof pkg.name === 'string'
+  if (!hasDependencyGroup && !hasName) throw new InfrastructureImportError('format')
   const stack = [...deps].map((dep) => stackPackages.get(dep)).filter((label) => label !== undefined)
   const nodes = dedupe([...deps].map((dep) => packageNodes.get(dep)).filter((node) => node !== undefined))
+  if (nodes.length > infrastructureNodeLimit) throw new InfrastructureImportError('node-limit')
   if (!stack.length && !nodes.length) throw new InfrastructureImportError('empty')
-  const rawName = typeof pkg.name === 'string' ? pkg.name.replace(/^@[^/]+\//, '') : ''
+  const rawName = hasName ? (pkg.name as string).replace(/^@[^/]+\//, '') : ''
   const projectName = name(rawName, /^[a-zA-Z0-9][a-zA-Z0-9._-]*$/)
-  return { stack: stack.length ? stackLabel(stack) : 'Node.js', nodes, projectName }
+  return { stack: stack.length ? stackLabel(stack, 'Node.js') : 'Node.js', nodes, projectName }
+}
+
+type TomlTable = Map<string, TomlValue>
+type TomlValue = string | boolean | null | TomlValue[] | TomlTable
+
+const maxTomlDepth = 16
+const tomlInt = /^(?:[+-]?(?:0|[1-9](?:_?\d)*)|0x[0-9a-fA-F](?:_?[0-9a-fA-F])*|0o[0-7](?:_?[0-7])*|0b[01](?:_?[01])*)$/
+const tomlFloat = /^(?:[+-]?(?:inf|nan)|[+-]?(?:0|[1-9](?:_?\d)*)(?:\.\d(?:_?\d)*(?:[eE][+-]?\d(?:_?\d)*)?|[eE][+-]?\d(?:_?\d)*))$/
+const tomlDateTime = /^(?:\d{4}-\d{2}-\d{2}(?:[Tt ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:[Zz]|[+-]\d{2}:\d{2})?)?|\d{2}:\d{2}:\d{2}(?:\.\d+)?)$/
+const devGroupName = /^(?:dev(?:el(?:opment)?)?|test(?:s|ing)?|lint(?:ing)?|format|fmt|style|type(?:s|ing|check(?:ing)?|-check(?:ing)?)?|doc(?:s|umentation)?|ci|qa|checks?|debug|build|cov(?:erage)?|bench(?:marks?)?|tools?|tooling)(?:[-_].+)?$/i
+
+function isDisallowedTomlControl(code: number): boolean {
+  return (code < 0x20 && code !== 0x09) || code === 0x7f
+}
+
+/**
+ * Conservative TOML 1.0 parser backed by Maps (never plain objects) so
+ * inherited Object properties cannot collide with keys and sections inside
+ * comments or multiline strings cannot leak across table boundaries.
+ */
+function parseTomlDocument(text: string): TomlTable {
+  let index = 0
+  const length = text.length
+  const root: TomlTable = new Map()
+  const explicitTables = new WeakSet<TomlTable>()
+  const dottedTables = new WeakSet<TomlTable>()
+  const sealedTables = new WeakSet<TomlTable>()
+  const arrayTables = new WeakSet<TomlValue[]>()
+  let currentTable = root
+
+  const syntax: () => never = () => { throw new InfrastructureImportError('syntax') }
+
+  function skipInlineSpace() {
+    while (index < length && (text[index] === ' ' || text[index] === '\t')) index++
+  }
+
+  function skipComment() {
+    if (text[index] !== '#') return
+    index++
+    while (index < length && text[index] !== '\n' && text[index] !== '\r') {
+      if (isDisallowedTomlControl(text.charCodeAt(index))) syntax()
+      index++
+    }
+  }
+
+  function consumeNewline(): boolean {
+    if (text[index] === '\r') {
+      if (text[index + 1] !== '\n') syntax()
+      index += 2
+      return true
+    }
+    if (text[index] === '\n') {
+      index++
+      return true
+    }
+    return false
+  }
+
+  function skipLineEndingOrEof() {
+    skipInlineSpace()
+    skipComment()
+    if (index < length && !consumeNewline()) syntax()
+  }
+
+  function skipWhitespaceAndComments() {
+    while (index < length) {
+      skipInlineSpace()
+      if (text[index] === '#') { skipComment(); continue }
+      if (!consumeNewline()) break
+    }
+  }
+
+  function readUnicodeEscape(digits: number): string {
+    const hex = text.slice(index, index + digits)
+    if (hex.length !== digits || !/^[0-9a-fA-F]+$/.test(hex)) syntax()
+    const code = Number.parseInt(hex, 16)
+    if (code > 0x10ffff || (code >= 0xd800 && code <= 0xdfff)) syntax()
+    index += digits
+    return String.fromCodePoint(code)
+  }
+
+  function readEscape(): string {
+    if (index >= length) syntax()
+    const ch = text[index++]
+    switch (ch) {
+      case 'b': return '\b'
+      case 't': return '\t'
+      case 'n': return '\n'
+      case 'f': return '\f'
+      case 'r': return '\r'
+      case '"': return '"'
+      case '\\': return '\\'
+      case 'u': return readUnicodeEscape(4)
+      case 'U': return readUnicodeEscape(8)
+      default: return syntax()
+    }
+  }
+
+  function readBasicString(): string {
+    index++ // opening "
+    let out = ''
+    while (index < length) {
+      const ch = text[index]
+      if (ch === '"') { index++; return out }
+      if (ch === '\n' || ch === '\r') syntax()
+      if (ch === '\\') { index++; out += readEscape(); continue }
+      if (isDisallowedTomlControl(text.charCodeAt(index))) syntax()
+      out += ch
+      index++
+    }
+    return syntax()
+  }
+
+  function readMultilineBasicString(): string {
+    index += 3 // opening """
+    consumeNewline()
+    let out = ''
+    while (index < length) {
+      if (text.startsWith('"""', index)) {
+        let quotes = 0
+        while (text[index + quotes] === '"') quotes++
+        if (quotes > 5) syntax()
+        out += '"'.repeat(quotes - 3)
+        index += quotes
+        return out
+      }
+      const ch = text[index]
+      if (ch === '\\') {
+        index++
+        let probe = index
+        while (probe < length && (text[probe] === ' ' || text[probe] === '\t')) probe++
+        if (text[probe] === '\n' || (text[probe] === '\r' && text[probe + 1] === '\n')) {
+          index = probe
+          while (index < length && (text[index] === ' ' || text[index] === '\t' || text[index] === '\n' || text[index] === '\r')) {
+            if (text[index] === '\r' && text[index + 1] !== '\n') syntax()
+            index++
+          }
+          continue
+        }
+        out += readEscape()
+        continue
+      }
+      if (ch === '\r') {
+        if (text[index + 1] !== '\n') syntax()
+        out += '\n'
+        index += 2
+        continue
+      }
+      if (ch === '\n') { out += '\n'; index++; continue }
+      if (isDisallowedTomlControl(text.charCodeAt(index))) syntax()
+      out += ch
+      index++
+    }
+    return syntax()
+  }
+
+  function readLiteralString(): string {
+    index++ // opening '
+    let out = ''
+    while (index < length) {
+      const ch = text[index]
+      if (ch === "'") { index++; return out }
+      if (ch === '\n' || ch === '\r') syntax()
+      if (isDisallowedTomlControl(text.charCodeAt(index))) syntax()
+      out += ch
+      index++
+    }
+    return syntax()
+  }
+
+  function readMultilineLiteralString(): string {
+    index += 3 // opening '''
+    consumeNewline()
+    let out = ''
+    while (index < length) {
+      if (text.startsWith("'''", index)) {
+        let quotes = 0
+        while (text[index + quotes] === "'") quotes++
+        if (quotes > 5) syntax()
+        out += "'".repeat(quotes - 3)
+        index += quotes
+        return out
+      }
+      const ch = text[index]
+      if (ch === '\r') {
+        if (text[index + 1] !== '\n') syntax()
+        out += '\n'
+        index += 2
+        continue
+      }
+      if (ch === '\n') { out += '\n'; index++; continue }
+      if (isDisallowedTomlControl(text.charCodeAt(index))) syntax()
+      out += ch
+      index++
+    }
+    return syntax()
+  }
+
+  function readKey(): string {
+    if (index >= length) syntax()
+    if (text.startsWith('"""', index) || text.startsWith("'''", index)) syntax()
+    if (text[index] === '"') return readBasicString()
+    if (text[index] === "'") return readLiteralString()
+    const start = index
+    while (index < length && /[A-Za-z0-9_-]/.test(text[index])) index++
+    if (index === start) syntax()
+    return text.slice(start, index)
+  }
+
+  function readKeyPath(): string[] {
+    const keys = [readKey()]
+    while (true) {
+      skipInlineSpace()
+      if (text[index] !== '.') break
+      index++
+      skipInlineSpace()
+      keys.push(readKey())
+    }
+    return keys
+  }
+
+  function assignKeyPath(target: TomlTable, keys: string[], value: TomlValue) {
+    let table = target
+    for (let i = 0; i < keys.length - 1; i++) {
+      const key = keys[i]
+      const existing = table.get(key)
+      if (existing === undefined) {
+        const next: TomlTable = new Map()
+        dottedTables.add(next)
+        table.set(key, next)
+        table = next
+      } else if (existing instanceof Map && !sealedTables.has(existing) && !explicitTables.has(existing)) {
+        table = existing
+      } else {
+        syntax()
+      }
+    }
+    const last = keys[keys.length - 1]
+    if (table.has(last)) syntax()
+    table.set(last, value)
+  }
+
+  function resolveHeader(keys: string[], isArrayTable: boolean): TomlTable {
+    let table = root
+    for (let i = 0; i < keys.length - 1; i++) {
+      const key = keys[i]
+      const existing = table.get(key)
+      if (existing === undefined) {
+        const next: TomlTable = new Map()
+        table.set(key, next)
+        table = next
+      } else if (existing instanceof Map && !sealedTables.has(existing)) {
+        table = existing
+      } else if (Array.isArray(existing) && arrayTables.has(existing) && existing.length > 0) {
+        const lastEntry = existing[existing.length - 1]
+        if (!(lastEntry instanceof Map)) syntax()
+        table = lastEntry
+      } else {
+        syntax()
+      }
+    }
+    const last = keys[keys.length - 1]
+    const existing = table.get(last)
+    if (isArrayTable) {
+      let arr: TomlValue[]
+      if (existing === undefined) {
+        arr = []
+        arrayTables.add(arr)
+        table.set(last, arr)
+      } else if (Array.isArray(existing) && arrayTables.has(existing)) {
+        arr = existing
+      } else {
+        return syntax()
+      }
+      const entry: TomlTable = new Map()
+      arr.push(entry)
+      return entry
+    }
+    if (existing === undefined) {
+      const next: TomlTable = new Map()
+      explicitTables.add(next)
+      table.set(last, next)
+      return next
+    }
+    if (existing instanceof Map && !explicitTables.has(existing) && !dottedTables.has(existing) && !sealedTables.has(existing)) {
+      explicitTables.add(existing)
+      return existing
+    }
+    return syntax()
+  }
+
+  function readArray(depth: number): TomlValue[] {
+    if (depth > maxTomlDepth) syntax()
+    index++ // opening [
+    const items: TomlValue[] = []
+    skipWhitespaceAndComments()
+    while (index < length && text[index] !== ']') {
+      items.push(readValue(depth + 1))
+      skipWhitespaceAndComments()
+      if (text[index] === ',') {
+        index++
+        skipWhitespaceAndComments()
+      } else if (text[index] !== ']') {
+        syntax()
+      }
+    }
+    if (text[index] !== ']') syntax()
+    index++
+    return items
+  }
+
+  function readInlineTable(depth: number): TomlTable {
+    if (depth > maxTomlDepth) syntax()
+    index++ // opening {
+    const table: TomlTable = new Map()
+    skipInlineSpace()
+    if (text[index] !== '}') {
+      while (true) {
+        skipInlineSpace()
+        const keys = readKeyPath()
+        skipInlineSpace()
+        if (text[index] !== '=') syntax()
+        index++
+        skipInlineSpace()
+        const value = readValue(depth + 1)
+        assignKeyPath(table, keys, value)
+        skipInlineSpace()
+        if (text[index] === ',') {
+          index++
+          skipInlineSpace()
+        } else if (text[index] === '}') {
+          break
+        } else {
+          syntax()
+        }
+      }
+    }
+    if (text[index] !== '}') syntax()
+    index++
+    sealedTables.add(table)
+    return table
+  }
+
+  function readBareScalar(): boolean | null {
+    const start = index
+    while (index < length && !/[,\]}#\r\n]/.test(text[index])) index++
+    const raw = text.slice(start, index).replace(/[ \t]+$/, '')
+    if (!raw) syntax()
+    if (raw === 'true') return true
+    if (raw === 'false') return false
+    if (tomlInt.test(raw) || tomlFloat.test(raw) || tomlDateTime.test(raw)) return null
+    return syntax()
+  }
+
+  function readValue(depth: number): TomlValue {
+    if (index >= length) syntax()
+    const ch = text[index]
+    if (ch === '"') return text.startsWith('"""', index) ? readMultilineBasicString() : readBasicString()
+    if (ch === "'") return text.startsWith("'''", index) ? readMultilineLiteralString() : readLiteralString()
+    if (ch === '[') return readArray(depth)
+    if (ch === '{') return readInlineTable(depth)
+    return readBareScalar()
+  }
+
+  while (index < length) {
+    skipWhitespaceAndComments()
+    if (index >= length) break
+    if (text[index] === '[') {
+      const isArrayTable = text[index + 1] === '['
+      index += isArrayTable ? 2 : 1
+      skipInlineSpace()
+      const keys = readKeyPath()
+      skipInlineSpace()
+      if (isArrayTable) {
+        if (text[index] !== ']' || text[index + 1] !== ']') syntax()
+        index += 2
+      } else {
+        if (text[index] !== ']') syntax()
+        index++
+      }
+      currentTable = resolveHeader(keys, isArrayTable)
+      skipLineEndingOrEof()
+      continue
+    }
+    const keys = readKeyPath()
+    skipInlineSpace()
+    if (text[index] !== '=') syntax()
+    index++
+    skipInlineSpace()
+    const value = readValue(0)
+    assignKeyPath(currentTable, keys, value)
+    skipLineEndingOrEof()
+  }
+
+  return root
+}
+
+function tomlTable(value: TomlValue | undefined): TomlTable | undefined {
+  return value instanceof Map ? value : undefined
+}
+
+function tomlPath(root: TomlTable, ...keys: string[]): TomlValue | undefined {
+  let current: TomlValue | undefined = root
+  for (const key of keys) {
+    if (!(current instanceof Map)) return undefined
+    current = current.get(key)
+  }
+  return current
+}
+
+function normalizePythonPackage(raw: string): string {
+  return raw.toLowerCase().replace(/[-_.]+/g, '-')
+}
+
+/**
+ * Extract only the PEP 503-normalized package name from a PEP 508 dependency
+ * specifier (`name[extras] >= 1.0 ; marker` or `name @ url`). Extras, version
+ * constraints, URLs and environment markers are never copied into output.
+ */
+function parsePythonDependencyName(spec: string): string | undefined {
+  const trimmed = spec.trim()
+  if (!trimmed || /[\r\n]/.test(trimmed)) return undefined
+  const match = /^([A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?)[ \t]*(?:\[[ \t]*(?:[A-Za-z0-9][A-Za-z0-9._-]*(?:[ \t]*,[ \t]*[A-Za-z0-9][A-Za-z0-9._-]*)*)?[ \t]*\])?[ \t]*(?:$|;|@|(?:===|==|~=|!=|<=|>=|<|>|\())/.exec(trimmed)
+  return match ? normalizePythonPackage(match[1]) : undefined
+}
+
+/** Read dependency names only from pyproject.toml; scripts, URLs, credentials and arbitrary strings are never copied. Dev groups are excluded unless opted in. */
+export function parsePyprojectToml(text: string, options?: DependencyImportOptions): Detected {
+  checkSize(text)
+  const root = parseTomlDocument(text)
+  const projectRaw = root.get('project')
+  const dependencyGroupsRaw = root.get('dependency-groups')
+  const buildSystem = tomlTable(root.get('build-system'))
+  const poetry = tomlTable(tomlPath(root, 'tool', 'poetry'))
+  const uv = tomlTable(tomlPath(root, 'tool', 'uv'))
+  const pdm = tomlTable(tomlPath(root, 'tool', 'pdm'))
+
+  if (projectRaw !== undefined && !tomlTable(projectRaw)) throw new InfrastructureImportError('format')
+  if (dependencyGroupsRaw !== undefined && !tomlTable(dependencyGroupsRaw)) throw new InfrastructureImportError('format')
+  const project = tomlTable(projectRaw)
+  const dependencyGroups = tomlTable(dependencyGroupsRaw)
+
+  if (!project && !dependencyGroups && !buildSystem && !poetry && !uv && !pdm) {
+    throw new InfrastructureImportError('format')
+  }
+  if (project?.has('dependencies') && !Array.isArray(project.get('dependencies'))) {
+    throw new InfrastructureImportError('format')
+  }
+  if (project?.has('optional-dependencies') && !tomlTable(project.get('optional-dependencies'))) {
+    throw new InfrastructureImportError('format')
+  }
+
+  const includeDev = options?.includeDev ?? false
+  const deps = new Set<string>()
+
+  const addSpecArray = (value: TomlValue | undefined) => {
+    if (!Array.isArray(value)) return
+    for (const item of value) {
+      if (typeof item !== 'string') continue
+      const dep = parsePythonDependencyName(item)
+      if (dep) deps.add(dep)
+    }
+  }
+
+  const addPoetryTable = (table: TomlTable | undefined, includeOptional: boolean) => {
+    if (!table) return
+    for (const [key, value] of table) {
+      const dep = normalizePythonPackage(key)
+      if (!dep || dep === 'python') continue
+      if (!includeOptional && value instanceof Map && value.get('optional') === true) continue
+      deps.add(dep)
+    }
+  }
+
+  addSpecArray(project?.get('dependencies'))
+  addPoetryTable(tomlTable(poetry?.get('dependencies')), false)
+  addPoetryTable(tomlTable(tomlPath(root, 'tool', 'poetry', 'group', 'main', 'dependencies')), false)
+
+  if (includeDev) {
+    if (dependencyGroups) {
+      for (const [, group] of dependencyGroups) addSpecArray(group)
+    }
+    const optionalDeps = tomlTable(project?.get('optional-dependencies'))
+    if (optionalDeps) {
+      for (const [groupName, group] of optionalDeps) {
+        if (devGroupName.test(groupName)) addSpecArray(group)
+      }
+    }
+    addPoetryTable(tomlTable(poetry?.get('dev-dependencies')), true)
+    const poetryGroups = tomlTable(poetry?.get('group'))
+    if (poetryGroups) {
+      for (const [groupName, groupEntry] of poetryGroups) {
+        if (groupName === 'main' || !devGroupName.test(groupName)) continue
+        addPoetryTable(tomlTable(tomlTable(groupEntry)?.get('dependencies')), true)
+      }
+    }
+    addSpecArray(uv?.get('dev-dependencies'))
+    const pdmDev = tomlTable(pdm?.get('dev-dependencies'))
+    if (pdmDev) {
+      for (const [, group] of pdmDev) addSpecArray(group)
+    }
+  }
+
+  const stack = [...deps].map((dep) => pythonStackPackages.get(dep)).filter((label) => label !== undefined)
+  const nodes = dedupe([...deps].map((dep) => pythonPackageNodes.get(dep)).filter((node) => node !== undefined))
+  if (nodes.length > infrastructureNodeLimit) throw new InfrastructureImportError('node-limit')
+  if (!stack.length && !nodes.length) throw new InfrastructureImportError('empty')
+  const rawName = typeof project?.get('name') === 'string'
+    ? project.get('name') as string
+    : typeof poetry?.get('name') === 'string'
+      ? poetry.get('name') as string
+      : ''
+  const projectName = name(rawName, /^[a-zA-Z0-9][a-zA-Z0-9._-]*$/)
+  return { stack: stack.length ? stackLabel(stack, 'Python') : 'Python', nodes, projectName }
 }
 
 /** Read key names only: each line is cut at the first `=` and the value is discarded unread. */
@@ -439,18 +1010,33 @@ export function parseSqlAlchemyModels(text: string): Detected {
   return { stack: 'SQLAlchemy', nodes: [withTables(schemaDatabase(dialects.find((dialect) => schemaEngines.has(dialect))), tables)] }
 }
 
+function isPyprojectFirstLine(line: string): boolean {
+  return line.startsWith('[') || /^(?:project|dependency-groups|tool|build-system)\s*\./.test(line)
+}
+
+export function supportsDevDependencyToggle(filename: string): boolean {
+  const lower = filename.toLowerCase()
+  return lower === 'package.json' || lower === 'pyproject.toml'
+}
+
+export function isPastedDependencyManifest(text: string): boolean {
+  const first = text.split(/\r?\n/).find((line) => /^\s*[^#\s]/.test(line))?.trimStart()
+  return Boolean(first && (first.startsWith('{') || isPyprojectFirstLine(first)))
+}
+
 /** Route by the first declaration, so Compose environment entries stay inside YAML. */
-export async function parsePastedInfrastructure(text: string): Promise<Detected> {
+export async function parsePastedInfrastructure(text: string, options?: DependencyImportOptions): Promise<Detected> {
   checkSize(text)
   const first = text.split(/\r?\n/).find((line) => /^\s*[^#\s]/.test(line))?.trimStart()
   if (!first) throw new InfrastructureImportError('empty')
-  if (first.startsWith('{')) return parsePackageJson(text)
+  if (first.startsWith('{')) return parsePackageJson(text, options)
+  if (isPyprojectFirstLine(first)) return parsePyprojectToml(text, options)
   if (/^(?:export\s+)?[\w]+\s*=/.test(first)) return parseEnvExample(text)
   if (/^(?:FROM|ARG)\s+[^:\s]/i.test(first)) return parseDockerfile(text)
   return { stack: 'Docker Compose', nodes: await parseCompose(text) }
 }
 
-export async function readInfrastructureFile(file: File) {
+export async function readInfrastructureFile(file: File, options?: DependencyImportOptions) {
   if (file.size > infrastructureFileLimit) throw new InfrastructureImportError('file-size')
   const filename = file.name.toLowerCase()
   if (filename.endsWith('.tfstate')) {
@@ -463,7 +1049,8 @@ export async function readInfrastructureFile(file: File) {
   if (filename.endsWith('.prisma')) return { ...parsePrismaSchema(await file.text()), projectName: undefined }
   if (/\.[cm]?[jt]s$/.test(filename)) return { ...parseDrizzleSchema(await file.text()), projectName: undefined }
   if (filename.endsWith('.py')) return { ...parseSqlAlchemyModels(await file.text()), projectName: undefined }
-  if (filename === 'package.json') return parsePackageJson(await file.text())
+  if (filename === 'package.json') return parsePackageJson(await file.text(), options)
+  if (filename === 'pyproject.toml') return parsePyprojectToml(await file.text(), options)
   if (filename === '.env.example' || filename === '.env.sample' || filename === 'env.example') {
     return parseEnvExample(await file.text())
   }

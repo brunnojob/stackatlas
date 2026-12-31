@@ -27,7 +27,7 @@ import type { CommandAction } from './CommandPalette'
 
 import { BackupPreview } from './BackupPreview'
 import type { Backup } from './backupDiff'
-import { readInfrastructureFile } from './infrastructureImport'
+import { InfrastructureImportError, isPastedDependencyManifest, parsePastedInfrastructure, readInfrastructureFile, supportsDevDependencyToggle } from './infrastructureImport'
 import { infrastructureErrorMessage, InfrastructurePaste, InfrastructurePreview } from './InfrastructurePreview'
 
 const CommandPalette = lazy(() => import('./CommandPalette'))
@@ -182,7 +182,12 @@ function WorkspaceApp({ query }: { query: WorkspaceQuery | undefined }) {
   const input = useRef<HTMLInputElement>(null)
   const [pasting, setPasting] = useState(false)
   const infrastructureInput = useRef<HTMLInputElement>(null)
-  const [infrastructurePreview, setInfrastructurePreview] = useState<{ data: Awaited<ReturnType<typeof readInfrastructureFile>>; pasteProjectId?: string } | null>(null)
+  const [infrastructurePreview, setInfrastructurePreview] = useState<{
+    data: Awaited<ReturnType<typeof readInfrastructureFile>> | null
+    pasteProjectId?: string
+    includeDev?: boolean
+    reparse?: (includeDev: boolean) => Promise<Awaited<ReturnType<typeof readInfrastructureFile>>>
+  } | null>(null)
 
   const resources = query?.workspace?.resources ?? emptyResources
   const ready = Boolean(query?.workspace && !query.error)
@@ -513,7 +518,19 @@ function WorkspaceApp({ query }: { query: WorkspaceQuery | undefined }) {
 
     setBusy(true)
     try {
-      setInfrastructurePreview({ data: await readInfrastructureFile(file) })
+      const reparse = supportsDevDependencyToggle(file.name)
+        ? (includeDev: boolean) => readInfrastructureFile(file, { includeDev })
+        : undefined
+      try {
+        setInfrastructurePreview({ data: await readInfrastructureFile(file), includeDev: false, reparse })
+      } catch (error) {
+        if (reparse && error instanceof InfrastructureImportError && error.code === 'empty') {
+          await reparse(true)
+          setInfrastructurePreview({ data: null, includeDev: false, reparse })
+        } else {
+          throw error
+        }
+      }
     } catch (error) {
       setToast({ message: infrastructureErrorMessage(error), error: true })
     } finally {
@@ -845,14 +862,33 @@ function WorkspaceApp({ query }: { query: WorkspaceQuery | undefined }) {
       {canSearch && commandPaletteOpen && <Suspense fallback={null}>
         <CommandPalette resources={resources} onClose={() => setCommandPaletteOpen(false)} onSelectQueue={focusQueue} onSelectTopology={focusCanvas} onAction={runCommand} />
       </Suspense>}
-      {pasting && <InfrastructurePaste close={() => setPasting(false)} preview={(result) => {
+      {pasting && <InfrastructurePaste close={() => setPasting(false)} preview={(result, sourceText, includeDev) => {
         setPasting(false)
         setInfrastructurePreview({
           data: result,
+          includeDev,
+          reparse: isPastedDependencyManifest(sourceText)
+            ? (nextIncludeDev) => parsePastedInfrastructure(sourceText, { includeDev: nextIncludeDev })
+            : undefined,
           pasteProjectId: resources.find((resource) => resource.kind === 'project' && resource.id === viewFocus?.id)?.id ?? '',
         })
       }} />}
       {infrastructurePreview && <InfrastructurePreview preview={infrastructurePreview.data}
+        includeDev={infrastructurePreview.includeDev}
+        onIncludeDevChange={infrastructurePreview.reparse ? async (includeDev) => {
+          const reparse = infrastructurePreview.reparse!
+          try {
+            const data = await reparse(includeDev)
+            setInfrastructurePreview((current) => current ? { ...current, data, includeDev } : null)
+            return data
+          } catch (error) {
+            if (!includeDev && error instanceof InfrastructureImportError && error.code === 'empty') {
+              setInfrastructurePreview((current) => current ? { ...current, data: null, includeDev: false } : null)
+              return null
+            }
+            throw error
+          }
+        } : undefined}
         projects={infrastructurePreview.pasteProjectId === undefined ? undefined : resources.filter((resource) => resource.kind === 'project')}
         initialProjectId={infrastructurePreview.pasteProjectId} busy={busy} close={() => { if (!busy) setInfrastructurePreview(null) }} add={(additions, projectId) => void appendInfrastructure(additions, projectId)} />}
       {comparing && <CompareSnapshots current={{ resources, currency }} close={() => setComparing(false)} />}
