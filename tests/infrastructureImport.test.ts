@@ -661,10 +661,16 @@ test('pyproject.toml rejects malformed, unsupported and oversized TOML safely', 
   // Non-PEP-508 URLs, flags, invalid extras/operators and non-string items are ignored safely without leaking strings.
   assert.throws(() => parsePyprojectToml(`[project]\ndependencies = [123, "https://user:${redact}@example.com/pkg.whl", "-e ./local", "fastapi[standard,]>=0.115", "fastapi=0.115", "fastapi->=0.115"]`), { code: 'empty' })
 
-  // Long dependency specs with repeated whitespace around optional extras stay functionally exact.
+  // Long dependency specs and long space-padded bare scalars stay deterministic and reject invalid trailing tokens.
   const longPadding = ' '.repeat(50_000)
   assert.throws(() => parsePyprojectToml(`[project]\ndependencies = ["fastapi${longPadding}!", "fastapi[standard]${longPadding}!"]`), { code: 'empty' })
   assert.equal(parsePyprojectToml(`[project]\ndependencies = ["fastapi${longPadding}>=0.115", "SQLAlchemy [ asyncio , postgresql_asyncpg ] >= 2.0"]`).stack, 'FastAPI + SQLAlchemy')
+  assert.throws(() => parsePyprojectToml(`[project]\ndependencies = ["fastapi"]\nflag = true${longPadding}!`), { code: 'syntax' })
+  assert.throws(() => parsePyprojectToml('[project]\ndependencies = ["fastapi"]\nflag = true\u00A0'), { code: 'syntax' })
+  assert.deepEqual(
+    parsePyprojectToml('[project]\r\nname = "api"\r\ndependencies = ["fastapi"]\r\n[tool.ruff]\r\nline-length = 100 \t \r\npreview = true\t # comment\r\nratio = 1.5  \r\n'),
+    { projectName: 'api', stack: 'FastAPI', nodes: [] },
+  )
 
   // Oversized UTF-8 input is rejected before parsing.
   assert.throws(() => parsePyprojectToml('ž'.repeat(infrastructureFileLimit / 2 + 1)), { code: 'file-size' })
@@ -754,6 +760,16 @@ test('paste classification skips BOM, NBSP and other JS whitespace across manife
     (await parsePastedInfrastructure('\uFEFF# comment\nservices:\n  cache:\n    image: redis:7')).nodes,
     [{ kind: 'service', name: 'cache', serviceType: 'Cache' }],
   )
+  // Single leading BOM on TOML is accepted consistently across direct, pasted, and file inputs, while double BOM and NBSP stay invalid TOML.
+  const bomPy = '\uFEFF[project]\nname = "bom-api"\ndependencies = ["fastapi>=0.115"]\n'
+  const expectedBomPy = { projectName: 'bom-api', stack: 'FastAPI', nodes: [] }
+  assert.deepEqual(parsePyprojectToml(bomPy), expectedBomPy)
+  assert.deepEqual(await parsePastedInfrastructure(bomPy), expectedBomPy)
+  assert.deepEqual(await readInfrastructureFile(new File([bomPy], 'pyproject.toml')), expectedBomPy)
+  assert.throws(() => parsePyprojectToml(`\uFEFF${bomPy}`), { code: 'syntax' })
+  assert.throws(() => parsePyprojectToml('\u00A0[project]\ndependencies = ["fastapi"]'), { code: 'syntax' })
+  await assert.rejects(() => parsePastedInfrastructure('\u00A0[project]\ndependencies = ["fastapi"]'), { code: 'syntax' })
+
   // BOM-prefixed JSON still routes to package.json (syntax) rather than falling through to Compose (format).
   await assert.rejects(() => parsePastedInfrastructure('\uFEFF{"dependencies":{"express":"4.0.0"}}'), { code: 'syntax' })
   await assert.rejects(() => parsePastedInfrastructure('\uFEFF\u00A0\n\u00A0# nothing'), { code: 'empty' })

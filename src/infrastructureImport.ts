@@ -352,7 +352,7 @@ function isDisallowedTomlControl(code: number): boolean {
  * comments or multiline strings cannot leak across table boundaries.
  */
 function parseTomlDocument(text: string): TomlTable {
-  let index = 0
+  let index = text.charCodeAt(0) === 0xfeff ? 1 : 0
   const length = text.length
   const root: TomlTable = new Map()
   const explicitTables = new WeakSet<TomlTable>()
@@ -676,8 +676,14 @@ function parseTomlDocument(text: string): TomlTable {
 
   function readBareScalar(): boolean | null {
     const start = index
-    while (index < length && !/[,\]}#\r\n]/.test(text[index])) index++
-    const raw = text.slice(start, index).replace(/[ \t]+$/, '')
+    while (index < length) {
+      const ch = text[index]
+      if (ch === ',' || ch === ']' || ch === '}' || ch === '#' || ch === '\r' || ch === '\n') break
+      index++
+    }
+    let end = index
+    while (end > start && (text[end - 1] === ' ' || text[end - 1] === '\t')) end--
+    const raw = text.slice(start, end)
     if (!raw) syntax()
     if (raw === 'true') return true
     if (raw === 'false') return false
