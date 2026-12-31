@@ -641,6 +641,7 @@ test('pyproject.toml rejects malformed, unsupported and oversized TOML safely', 
     '',
     '[server]\nhost = "localhost"',
     '[package]\nname = "my-crate"',
+    'tool = "not-a-table"',
     '[project]\ndependencies = "fastapi>=0.115"',
     '[project.dependencies]\nfastapi = "^0.115"',
     '[project]\noptional-dependencies = ["dev"]',
@@ -648,8 +649,24 @@ test('pyproject.toml rejects malformed, unsupported and oversized TOML safely', 
     assert.throws(() => parsePyprojectToml(badFormat), { code: 'format' }, badFormat)
   }
 
-  // Non-PEP-508 URLs, flags and non-string items are ignored safely without leaking strings.
-  assert.throws(() => parsePyprojectToml(`[project]\ndependencies = [123, "https://user:${redact}@example.com/pkg.whl", "-e ./local"]`), { code: 'empty' })
+  // Valid tool-only pyproject.toml configs report empty instead of format.
+  for (const toolOnly of [
+    '[tool.ruff]\nline-length = 100\n',
+    '[tool.pytest.ini_options]\naddopts = "-q"\n',
+  ]) {
+    assert.throws(() => parsePyprojectToml(toolOnly), { code: 'empty' }, toolOnly)
+    assert.throws(() => parsePyprojectToml(toolOnly, { includeDev: true }), { code: 'empty' }, toolOnly)
+  }
+
+  // Non-PEP-508 URLs, flags, invalid extras/operators and non-string items are ignored safely without leaking strings.
+  assert.throws(() => parsePyprojectToml(`[project]\ndependencies = [123, "https://user:${redact}@example.com/pkg.whl", "-e ./local", "fastapi[standard,]>=0.115", "fastapi=0.115", "fastapi->=0.115"]`), { code: 'empty' })
+
+  // Long dependency specs with trailing spaces finish in bounded linear time.
+  const longPadding = ' '.repeat(50_000)
+  const start = performance.now()
+  assert.throws(() => parsePyprojectToml(`[project]\ndependencies = ["fastapi${longPadding}!", "fastapi[standard]${longPadding}!"]`), { code: 'empty' })
+  assert.equal(parsePyprojectToml(`[project]\ndependencies = ["fastapi${longPadding}>=0.115", "SQLAlchemy [ asyncio , postgresql_asyncpg ] >= 2.0"]`).stack, 'FastAPI + SQLAlchemy')
+  assert.ok(performance.now() - start < 500, 'long dependency specs should parse in bounded linear time')
 
   // Oversized UTF-8 input is rejected before parsing.
   assert.throws(() => parsePyprojectToml('ž'.repeat(infrastructureFileLimit / 2 + 1)), { code: 'file-size' })
@@ -686,10 +703,11 @@ test('file and paste routes support pyproject.toml and opt-in dev dependencies w
   const largePy = { name: 'pyproject.toml', size: infrastructureFileLimit + 1, text: () => assert.fail('must not read the file') }
   await assert.rejects(() => readInfrastructureFile(largePy as unknown as File), { code: 'file-size' })
 
-  // Other .toml filenames stay rejected.
+  // Other .toml filenames stay rejected; tool-only pyproject.toml reports empty.
   for (const name of ['Cargo.toml', 'other.toml', 'pyproject.toml.bak']) {
     await assert.rejects(() => readInfrastructureFile(new File([pyText], name)), { code: 'format' }, name)
   }
+  await assert.rejects(() => readInfrastructureFile(new File(['[tool.ruff]\nline-length = 100\n'], 'pyproject.toml')), { code: 'empty' })
 
   // Package.json file route also honors dev opt-in.
   const pkgFile = new File([JSON.stringify({ name: 'api', dependencies: { express: '4.19.0' }, devDependencies: { typescript: '5.8.0' } })], 'package.json')

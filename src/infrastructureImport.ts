@@ -745,16 +745,67 @@ function normalizePythonPackage(raw: string): string {
   return raw.toLowerCase().replace(/[-_.]+/g, '-')
 }
 
+function isAsciiAlnum(code: number): boolean {
+  return (code >= 0x30 && code <= 0x39) || (code >= 0x41 && code <= 0x5a) || (code >= 0x61 && code <= 0x7a)
+}
+
+function isPythonNameChar(code: number): boolean {
+  return isAsciiAlnum(code) || code === 0x2d || code === 0x2e || code === 0x5f
+}
+
 /**
  * Extract only the PEP 503-normalized package name from a PEP 508 dependency
- * specifier (`name[extras] >= 1.0 ; marker` or `name @ url`). Extras, version
- * constraints, URLs and environment markers are never copied into output.
+ * specifier (`name[extras] >= 1.0 ; marker` or `name @ url`) in a single
+ * deterministic linear pass. Extras, constraints, URLs and markers are never
+ * copied into output.
  */
 function parsePythonDependencyName(spec: string): string | undefined {
   const trimmed = spec.trim()
-  if (!trimmed || /[\r\n]/.test(trimmed)) return undefined
-  const match = /^([A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?)[ \t]*(?:\[[ \t]*(?:[A-Za-z0-9][A-Za-z0-9._-]*(?:[ \t]*,[ \t]*[A-Za-z0-9][A-Za-z0-9._-]*)*)?[ \t]*\])?[ \t]*(?:$|;|@|(?:===|==|~=|!=|<=|>=|<|>|\())/.exec(trimmed)
-  return match ? normalizePythonPackage(match[1]) : undefined
+  if (!trimmed || trimmed.includes('\n') || trimmed.includes('\r')) return undefined
+  const length = trimmed.length
+  let index = 0
+  if (!isAsciiAlnum(trimmed.charCodeAt(index))) return undefined
+  while (index < length && isPythonNameChar(trimmed.charCodeAt(index))) index++
+  if (!isAsciiAlnum(trimmed.charCodeAt(index - 1))) return undefined
+  const rawName = trimmed.slice(0, index)
+
+  const skipSpace = () => {
+    while (index < length && (trimmed[index] === ' ' || trimmed[index] === '\t')) index++
+  }
+
+  skipSpace()
+  if (trimmed[index] === '[') {
+    index++
+    skipSpace()
+    if (trimmed[index] !== ']') {
+      while (true) {
+        if (index >= length || !isAsciiAlnum(trimmed.charCodeAt(index))) return undefined
+        while (index < length && isPythonNameChar(trimmed.charCodeAt(index))) index++
+        if (!isAsciiAlnum(trimmed.charCodeAt(index - 1))) return undefined
+        skipSpace()
+        if (trimmed[index] === ',') {
+          index++
+          skipSpace()
+        } else if (trimmed[index] === ']') {
+          break
+        } else {
+          return undefined
+        }
+      }
+    }
+    index++
+    skipSpace()
+  }
+
+  if (index === length) return normalizePythonPackage(rawName)
+  const next = trimmed[index]
+  if (next === ';' || next === '@' || next === '(' || next === '<' || next === '>') {
+    return normalizePythonPackage(rawName)
+  }
+  if ((next === '=' || next === '~' || next === '!') && trimmed[index + 1] === '=') {
+    return normalizePythonPackage(rawName)
+  }
+  return undefined
 }
 
 /** Read dependency names only from pyproject.toml; scripts, URLs, credentials and arbitrary strings are never copied. Dev groups are excluded unless opted in. */
@@ -763,17 +814,23 @@ export function parsePyprojectToml(text: string, options?: DependencyImportOptio
   const root = parseTomlDocument(text)
   const projectRaw = root.get('project')
   const dependencyGroupsRaw = root.get('dependency-groups')
-  const buildSystem = tomlTable(root.get('build-system'))
-  const poetry = tomlTable(tomlPath(root, 'tool', 'poetry'))
-  const uv = tomlTable(tomlPath(root, 'tool', 'uv'))
-  const pdm = tomlTable(tomlPath(root, 'tool', 'pdm'))
+  const buildSystemRaw = root.get('build-system')
+  const toolRaw = root.get('tool')
 
   if (projectRaw !== undefined && !tomlTable(projectRaw)) throw new InfrastructureImportError('format')
   if (dependencyGroupsRaw !== undefined && !tomlTable(dependencyGroupsRaw)) throw new InfrastructureImportError('format')
+  if (buildSystemRaw !== undefined && !tomlTable(buildSystemRaw)) throw new InfrastructureImportError('format')
+  if (toolRaw !== undefined && !tomlTable(toolRaw)) throw new InfrastructureImportError('format')
+
   const project = tomlTable(projectRaw)
   const dependencyGroups = tomlTable(dependencyGroupsRaw)
+  const buildSystem = tomlTable(buildSystemRaw)
+  const tool = tomlTable(toolRaw)
+  const poetry = tomlTable(tool?.get('poetry'))
+  const uv = tomlTable(tool?.get('uv'))
+  const pdm = tomlTable(tool?.get('pdm'))
 
-  if (!project && !dependencyGroups && !buildSystem && !poetry && !uv && !pdm) {
+  if (!project && !dependencyGroups && !buildSystem && !tool) {
     throw new InfrastructureImportError('format')
   }
   if (project?.has('dependencies') && !Array.isArray(project.get('dependencies'))) {
@@ -1010,6 +1067,20 @@ export function parseSqlAlchemyModels(text: string): Detected {
   return { stack: 'SQLAlchemy', nodes: [withTables(schemaDatabase(dialects.find((dialect) => schemaEngines.has(dialect))), tables)] }
 }
 
+function firstDeclarationLine(text: string): string | undefined {
+  let start = 0
+  while (start < text.length) {
+    const newline = text.indexOf('\n', start)
+    const end = newline === -1 ? text.length : newline
+    let pos = start
+    while (pos < end && (text[pos] === ' ' || text[pos] === '\t' || text[pos] === '\r')) pos++
+    if (pos < end && text[pos] !== '#') return text.slice(pos, end)
+    if (newline === -1) break
+    start = newline + 1
+  }
+  return undefined
+}
+
 function isPyprojectFirstLine(line: string): boolean {
   return line.startsWith('[') || /^(?:project|dependency-groups|tool|build-system)\s*\./.test(line)
 }
@@ -1020,14 +1091,14 @@ export function supportsDevDependencyToggle(filename: string): boolean {
 }
 
 export function isPastedDependencyManifest(text: string): boolean {
-  const first = text.split(/\r?\n/).find((line) => /^\s*[^#\s]/.test(line))?.trimStart()
+  const first = firstDeclarationLine(text)
   return Boolean(first && (first.startsWith('{') || isPyprojectFirstLine(first)))
 }
 
 /** Route by the first declaration, so Compose environment entries stay inside YAML. */
 export async function parsePastedInfrastructure(text: string, options?: DependencyImportOptions): Promise<Detected> {
   checkSize(text)
-  const first = text.split(/\r?\n/).find((line) => /^\s*[^#\s]/.test(line))?.trimStart()
+  const first = firstDeclarationLine(text)
   if (!first) throw new InfrastructureImportError('empty')
   if (first.startsWith('{')) return parsePackageJson(text, options)
   if (isPyprojectFirstLine(first)) return parsePyprojectToml(text, options)

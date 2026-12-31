@@ -23,6 +23,7 @@ export function InfrastructurePaste({ close, preview }: {
 }) {
   const { t } = usePreferences()
   const [reading, setReading] = useState(false)
+  const [manifestInput, setManifestInput] = useState(false)
   const [includeDev, setIncludeDev] = useState(false)
   const [error, setError] = useState<Message | null>(null)
   const cancel = () => { if (!reading) close() }
@@ -37,11 +38,13 @@ export function InfrastructurePaste({ close, preview }: {
       event.preventDefault()
       if (reading) return
       const text = event.currentTarget.configText.value
+      const isManifest = isPastedDependencyManifest(text)
+      const effectiveIncludeDev = isManifest && includeDev
       setReading(true)
       try {
-        preview(await parsePastedInfrastructure(text, { includeDev }), text, includeDev)
+        preview(await parsePastedInfrastructure(text, { includeDev: effectiveIncludeDev }), text, effectiveIncludeDev)
       } catch (cause) {
-        if (!includeDev && cause instanceof InfrastructureImportError && cause.code === 'empty' && isPastedDependencyManifest(text)) {
+        if (!effectiveIncludeDev && cause instanceof InfrastructureImportError && cause.code === 'empty' && isManifest) {
           try {
             await parsePastedInfrastructure(text, { includeDev: true })
             setError('Only dev dependencies were found. Enable Include dev dependencies to preview them.')
@@ -56,12 +59,17 @@ export function InfrastructurePaste({ close, preview }: {
       }
     }}>
       <label className="field">{t('Configuration text')}
-        <textarea name="configText" autoFocus autoComplete="off" spellCheck={false} autoCapitalize="off" required rows={6} readOnly={reading} />
+        <textarea name="configText" autoFocus autoComplete="off" spellCheck={false} autoCapitalize="off" required rows={6} readOnly={reading} onChange={(event) => {
+          const isManifest = isPastedDependencyManifest(event.target.value)
+          setManifestInput(isManifest)
+          if (!isManifest) setIncludeDev(false)
+          setError(null)
+        }} />
       </label>
-      <label className="checkbox-row">
+      {manifestInput && <label className="checkbox-row">
         <input type="checkbox" checked={includeDev} disabled={reading} onChange={(event) => { setIncludeDev(event.target.checked); setError(null) }} />
         {t('Include dev dependencies')}
-      </label>
+      </label>}
       {error && <p role="alert" className="warning-text">{t(error)}</p>}
       <div className="confirm-actions">
         <button type="button" className="button" onClick={cancel} disabled={reading}>{t('Cancel')}</button>
