@@ -1067,13 +1067,19 @@ export function parseSqlAlchemyModels(text: string): Detected {
   return { stack: 'SQLAlchemy', nodes: [withTables(schemaDatabase(dialects.find((dialect) => schemaEngines.has(dialect))), tables)] }
 }
 
+function isJsWhitespace(text: string, pos: number): boolean {
+  const code = text.charCodeAt(pos)
+  if (code < 0xa0) return code === 0x20 || (code >= 0x09 && code <= 0x0d)
+  return /\s/.test(text[pos])
+}
+
 function firstDeclarationLine(text: string): string | undefined {
   let start = 0
   while (start < text.length) {
     const newline = text.indexOf('\n', start)
     const end = newline === -1 ? text.length : newline
     let pos = start
-    while (pos < end && (text[pos] === ' ' || text[pos] === '\t' || text[pos] === '\r')) pos++
+    while (pos < end && isJsWhitespace(text, pos)) pos++
     if (pos < end && text[pos] !== '#') return text.slice(pos, end)
     if (newline === -1) break
     start = newline + 1

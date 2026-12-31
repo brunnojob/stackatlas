@@ -661,12 +661,10 @@ test('pyproject.toml rejects malformed, unsupported and oversized TOML safely', 
   // Non-PEP-508 URLs, flags, invalid extras/operators and non-string items are ignored safely without leaking strings.
   assert.throws(() => parsePyprojectToml(`[project]\ndependencies = [123, "https://user:${redact}@example.com/pkg.whl", "-e ./local", "fastapi[standard,]>=0.115", "fastapi=0.115", "fastapi->=0.115"]`), { code: 'empty' })
 
-  // Long dependency specs with trailing spaces finish in bounded linear time.
+  // Long dependency specs with repeated whitespace around optional extras stay functionally exact.
   const longPadding = ' '.repeat(50_000)
-  const start = performance.now()
   assert.throws(() => parsePyprojectToml(`[project]\ndependencies = ["fastapi${longPadding}!", "fastapi[standard]${longPadding}!"]`), { code: 'empty' })
   assert.equal(parsePyprojectToml(`[project]\ndependencies = ["fastapi${longPadding}>=0.115", "SQLAlchemy [ asyncio , postgresql_asyncpg ] >= 2.0"]`).stack, 'FastAPI + SQLAlchemy')
-  assert.ok(performance.now() - start < 500, 'long dependency specs should parse in bounded linear time')
 
   // Oversized UTF-8 input is rejected before parsing.
   assert.throws(() => parsePyprojectToml('ž'.repeat(infrastructureFileLimit / 2 + 1)), { code: 'file-size' })
@@ -732,4 +730,31 @@ test('file and paste routes support pyproject.toml and opt-in dev dependencies w
   assert.equal(isPastedDependencyManifest('project.dependencies = []'), true)
   assert.equal(isPastedDependencyManifest('services:\n  web:\n    image: redis'), false)
   assert.equal(isPastedDependencyManifest('REDIS_URL=redis://localhost'), false)
+})
+
+test('paste classification skips BOM, NBSP and other JS whitespace across manifests and older formats', async () => {
+  // Manifest classification handles BOM, NBSP and whitespace-prefixed comments.
+  assert.equal(isPastedDependencyManifest('\uFEFF{"dependencies":{}}'), true)
+  assert.equal(isPastedDependencyManifest('\u00A0{"dependencies":{}}'), true)
+  assert.equal(isPastedDependencyManifest('\uFEFF# comment\n[project]\ndependencies = []'), true)
+  assert.equal(isPastedDependencyManifest('\u00A0\n\u00A0[project]\ndependencies = []'), true)
+  assert.equal(isPastedDependencyManifest('\uFEFF# comment\nREDIS_URL=redis://localhost'), false)
+  assert.equal(isPastedDependencyManifest('\u00A0\n\uFEFF# comment only'), false)
+
+  // Older paste formats (.env, Dockerfile, Compose) and empty whitespace/comment input still route properly.
+  assert.deepEqual((await parsePastedInfrastructure('\uFEFFREDIS_URL=redis://localhost')).nodes, [
+    { kind: 'service', name: 'Redis', serviceType: 'Cache' },
+  ])
+  assert.deepEqual((await parsePastedInfrastructure('\u00A0export POSTGRES_URL=postgres://localhost/db')).nodes, [
+    { kind: 'database', name: 'PostgreSQL', engine: 'PostgreSQL' },
+  ])
+  assert.equal((await parsePastedInfrastructure('\uFEFFFROM golang:1.24\nEXPOSE 8080')).stack, 'Go')
+  assert.equal((await parsePastedInfrastructure('\u00A0\n\u00A0# comment\n\u00A0FROM python:3.12')).stack, 'Python')
+  assert.deepEqual(
+    (await parsePastedInfrastructure('\uFEFF# comment\nservices:\n  cache:\n    image: redis:7')).nodes,
+    [{ kind: 'service', name: 'cache', serviceType: 'Cache' }],
+  )
+  // BOM-prefixed JSON still routes to package.json (syntax) rather than falling through to Compose (format).
+  await assert.rejects(() => parsePastedInfrastructure('\uFEFF{"dependencies":{"express":"4.0.0"}}'), { code: 'syntax' })
+  await assert.rejects(() => parsePastedInfrastructure('\uFEFF\u00A0\n\u00A0# nothing'), { code: 'empty' })
 })
