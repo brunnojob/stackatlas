@@ -261,7 +261,15 @@ export function deleteResource(id: string) {
           subscriptionIds: resource.subscriptionIds.filter((link) => link !== id),
         }
         case 'database':
-        case 'service': return { ...resource, subscriptionIds: resource.subscriptionIds.filter((link) => link !== id) }
+        case 'service': {
+          const next = { ...resource, subscriptionIds: resource.subscriptionIds.filter((link) => link !== id) }
+          if (next.linkedIds) {
+            const linkedIds = next.linkedIds.filter((link) => link !== id)
+            if (linkedIds.length) next.linkedIds = linkedIds
+            else delete next.linkedIds
+          }
+          return next
+        }
         case 'subscription': return resource
       }
     })

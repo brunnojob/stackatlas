@@ -1,4 +1,4 @@
-import { isRenewal, type Currency, type Resource } from './model'
+import { isRenewal, outgoingTargets, type Currency, type Resource } from './model'
 
 export type Backup = { resources: Resource[]; currency: Currency }
 
@@ -24,13 +24,7 @@ export function mergeBackup(current: Backup, backup: Backup) {
 function links(resources: Resource[]) {
   const result = new Set<string>()
   for (const item of resources) {
-    const add = (target: string) => result.add(`${item.id}:${target}`)
-    if (item.kind === 'domain' && item.projectId) add(item.projectId)
-    if (item.kind === 'project') {
-      item.databaseIds.forEach(add)
-      item.serviceIds?.forEach(add)
-    }
-    if ('subscriptionIds' in item) item.subscriptionIds.forEach(add)
+    for (const target of outgoingTargets(item)) result.add(`${item.id}:${target}`)
   }
   return result
 }

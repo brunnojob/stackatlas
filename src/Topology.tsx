@@ -1,7 +1,7 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Background, BackgroundVariant, BaseEdge, EdgeLabelRenderer, getSmoothStepPath, Handle, MarkerType, MiniMap, Position, ReactFlow, ReactFlowProvider, useReactFlow, useStore, type Edge, type EdgeProps, type EdgeTypes, type Node, type NodeChange, type NodeProps } from '@xyflow/react'
 import { ArrowDown, ArrowRight, ArrowUpRight, ChevronDown, Copy, Crosshair, Download, GitFork, Layers3, List, Magnet, Map as MapIcon, Maximize, Minus, Network, Plus, Redo2, Search, Undo2, X } from 'lucide-react'
-import { edgeLabel, getStatus, kindLabels, nodeStatusLabels, resourceKinds, type Project, type Resource, type ResourceKind, type Status } from './model'
+import { edgeLabel, getStatus, kindLabels, nodeStatusLabels, outgoingTargets, resourceKinds, type Project, type Resource, type ResourceKind, type Status } from './model'
 import { Badge, EmptyState, KindIcon, kindIcons } from './ui'
 import { EndpointHealth } from './EndpointHealth'
 import { displayChoice, type Message, type Translator } from './i18n'
@@ -152,13 +152,7 @@ function buildTopology(resources: Resource[], today: string, t: Translator) {
   }
 
   for (const resource of resources) {
-    if (resource.kind === 'domain' && resource.projectId) connect(resource, resource.projectId)
-    if (resource.kind === 'project') {
-      for (const id of [...resource.databaseIds, ...resource.serviceIds ?? []]) connect(resource, id)
-    }
-    if ('subscriptionIds' in resource) {
-      resource.subscriptionIds.forEach((id) => connect(resource, id))
-    }
+    for (const target of outgoingTargets(resource)) connect(resource, target)
   }
 
   const nodes: ResourceNode[] = resourceKinds.flatMap((kind, column) => (

@@ -115,6 +115,7 @@ const databaseSchema = z.strictObject({
   environment: z.enum(environments),
   status: z.enum(databaseStatuses),
   subscriptionIds: linkIds,
+  linkedIds: linkIds.optional(),
 })
 
 const subscriptionSchema = z.strictObject({
@@ -133,6 +134,7 @@ const serviceSchema = z.strictObject({
   environment: z.enum(environments),
   status: z.enum(databaseStatuses),
   subscriptionIds: linkIds,
+  linkedIds: linkIds.optional(),
   url: endpointSchema.optional(),
 }).transform((service) => {
   // Omit an unused endpoint so saved/exported records stay importable by
@@ -167,7 +169,10 @@ export const kindLabels = {
 export function outgoingTargets(resource: Resource): string[] {
   if (resource.kind === 'domain') return resource.projectId ? [resource.projectId] : []
   if (resource.kind === 'project') return [...resource.databaseIds, ...resource.serviceIds ?? [], ...resource.subscriptionIds]
-  return 'subscriptionIds' in resource ? resource.subscriptionIds : []
+  if (resource.kind === 'database' || resource.kind === 'service') {
+    return [...resource.linkedIds ?? [], ...resource.subscriptionIds]
+  }
+  return []
 }
 
 export function edgeLabel(resource: Resource, targetId: string) {
@@ -202,8 +207,9 @@ export const exportSchema = z.strictObject({
     if (new Set(labeled).size !== labeled.length || labeled.some((id) => !targets.has(id))) {
       context.addIssue({ code: 'custom', path: ['resources', index, 'edgeLabels'], message: 'Edge labels must reference distinct outgoing links.' })
     }
-    const checkLinks = (ids: string[], kind: ResourceKind, field: string) => {
-      if (new Set(ids).size !== ids.length || ids.some((id) => byId.get(id)?.kind !== kind)) {
+    const checkLinks = (ids: string[], kinds: ResourceKind | readonly ResourceKind[], field: string) => {
+      const expected: readonly ResourceKind[] = typeof kinds === 'string' ? [kinds] : kinds
+      if (new Set(ids).size !== ids.length || ids.some((id) => id === resource.id || !byId.get(id) || !expected.includes(byId.get(id)!.kind as ResourceKind))) {
         context.addIssue({ code: 'custom', path: ['resources', index, field], message: 'Links must reference distinct resources of the expected kind.' })
       }
     }
@@ -212,6 +218,9 @@ export const exportSchema = z.strictObject({
     if (resource.kind === 'project') {
       checkLinks(resource.databaseIds, 'database', 'databaseIds')
       checkLinks(resource.serviceIds ?? [], 'service', 'serviceIds')
+    }
+    if (resource.kind === 'database' || resource.kind === 'service') {
+      if (resource.linkedIds) checkLinks(resource.linkedIds, ['database', 'service'], 'linkedIds')
     }
     if ('subscriptionIds' in resource) {
       checkLinks(resource.subscriptionIds, 'subscription', 'subscriptionIds')

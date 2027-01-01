@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { infrastructureFileLimit, makeInfrastructureResources, parseCompose, parseDockerfile, parseDrizzleSchema, parseEnvExample, parsePackageJson, parsePastedInfrastructure, parsePrismaSchema, parsePyprojectToml, parseSqlAlchemyModels, parseSqlSchema, parseTerraformState, readInfrastructureFile } from '../src/infrastructureImport'
+import { infrastructureFileLimit, makeInfrastructureResources, parseCompose, parseDockerfile, parseDrizzleSchema, parseEnvExample, parseHelmValues, parseKubernetesManifest, parsePackageJson, parsePastedInfrastructure, parsePrismaSchema, parsePyprojectToml, parseSqlAlchemyModels, parseSqlSchema, parseTerraformState, readInfrastructureFile, type NodeSpec } from '../src/infrastructureImport'
 import { exportSchema } from '../src/model'
 
 const redact = 'SHOULD_NOT_APPEAR'
@@ -596,4 +596,358 @@ test('Python runtime tags accept common drivers without retaining direct URLs or
   const result = parsePyprojectToml('[project]\ndependencies = ["psycopg2-binary>=2", "djangorestframework @ https://example.org/private"]')
   assert.deepEqual(result.nodes[0].runtimeTags, ['psycopg2-binary', 'djangorestframework'])
   assert.equal(JSON.stringify(result).includes('private'), false)
+})
+
+test('Kubernetes manifests map workloads, services, ingresses and PVCs with hints and links', async () => {
+  const manifest = `
+apiVersion: v1
+kind: List
+items:
+  - apiVersion: apps/v1
+    kind: Deployment
+    metadata:
+      name: web
+      annotations: { token: ${redact} }
+    spec:
+      selector: { matchLabels: { app: web } }
+      template:
+        metadata: { labels: { app: web } }
+        spec:
+          containers:
+            - name: web
+              image: nginx:1.27
+              env: [{ name: TOKEN, value: ${redact} }]
+              ports:
+                - { containerPort: 8080, protocol: TCP }
+                - { containerPort: 8443, protocol: tcp }
+          volumes:
+            - name: data
+              persistentVolumeClaim: { claimName: data }
+---
+apiVersion: v1
+kind: Service
+metadata: { name: web }
+spec:
+  selector: { app: web }
+  ports:
+    - { port: 80, targetPort: 8080, protocol: TCP }
+---
+apiVersion: v1
+kind: Service
+metadata: { name: metrics }
+spec:
+  selector: { app: worker }
+  ports:
+    - { port: 9090, targetPort: 9000 }
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata: { name: web }
+spec:
+  tls:
+    - secretName: ${redact}
+  rules:
+    - host: shop.example.com
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: web
+                port: { number: 80 }
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata: { name: worker }
+spec:
+  serviceName: worker
+  template:
+    metadata: { labels: { app: worker } }
+    spec:
+      containers:
+        - name: worker
+          image: python:3.12
+          ports:
+            - { containerPort: 9000 }
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: { name: data }
+spec: { accessModes: [ReadWriteOnce] }
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: { name: worker }
+spec: { accessModes: [ReadWriteOnce] }
+`
+  const nodes = await parseKubernetesManifest(manifest)
+  assert.deepEqual(nodes, [
+    {
+      kind: 'service', name: 'web', serviceType: 'API',
+      ports: ['8080', '8443', '80:8080'], images: ['nginx'], runtimeTags: ['Deployment', 'Service'],
+      links: [{ kind: 'database', name: 'data', label: 'mounts' }],
+    },
+    {
+      kind: 'service', name: 'metrics', serviceType: 'API',
+      ports: ['9090:9000'], runtimeTags: ['Service'],
+      links: [{ kind: 'service', name: 'worker', label: 'selector' }],
+    },
+    {
+      kind: 'service', name: 'web-ingress', serviceType: 'API',
+      ports: ['80'], runtimeTags: ['Ingress'],
+      links: [{ kind: 'service', name: 'web', label: 'routes' }],
+    },
+    {
+      kind: 'service', name: 'worker', serviceType: 'API',
+      ports: ['9000'], images: ['python'], runtimeTags: ['StatefulSet'],
+    },
+    { kind: 'database', name: 'data', engine: 'Other', runtimeTags: ['PersistentVolumeClaim'] },
+    { kind: 'database', name: 'worker', engine: 'Other', runtimeTags: ['PersistentVolumeClaim'] },
+  ])
+  const resources = makeInfrastructureResources(nodes, 'Shop', 'Kubernetes', 'Prod')
+  const byName = new Map(resources.map((resource) => [`${resource.kind}:${resource.name}`, resource]))
+  const web = byName.get('service:web')
+  const metrics = byName.get('service:metrics')
+  const ingress = byName.get('service:web-ingress')
+  const data = byName.get('database:data')
+  const worker = byName.get('service:worker')
+  assert.ok(web && web.kind === 'service' && metrics?.kind === 'service' && ingress?.kind === 'service' && data && worker)
+  assert.deepEqual(web.linkedIds, [data.id])
+  assert.deepEqual(web.edgeLabels, [{ targetId: data.id, label: 'mounts' }])
+  assert.deepEqual(metrics.linkedIds, [worker.id])
+  assert.deepEqual(metrics.edgeLabels, [{ targetId: worker.id, label: 'selector' }])
+  assert.deepEqual(ingress.linkedIds, [web.id])
+  assert.deepEqual(ingress.edgeLabels, [{ targetId: web.id, label: 'routes' }])
+  assert.equal(web.notes, 'Ports: 8080, 8443, 80:8080; Images: nginx; Runtime tags: Deployment, Service')
+  assert.equal(data.notes, 'Runtime tags: PersistentVolumeClaim')
+  assert.ok(exportSchema.safeParse({ format: 'stackatlas', version: 1, exportedAt: new Date().toISOString(), resources }).success)
+  assert.doesNotMatch(JSON.stringify([nodes, resources]), /SHOULD_NOT_APPEAR|shop\.example\.com/)
+})
+
+test('Kubernetes manifests reject unsupported or malformed input and skip dangling links', async () => {
+  await assert.rejects(() => parseKubernetesManifest('apiVersion: v1\nkind: Service\nmetadata: [bad'), { code: 'syntax' })
+  await assert.rejects(() => parseKubernetesManifest('- just\n- a\n- list'), { code: 'format' })
+  await assert.rejects(() => parseKubernetesManifest('apiVersion: v1\nkind: ConfigMap\nmetadata: { name: config }'), { code: 'empty' })
+  await assert.rejects(() => parseKubernetesManifest('apiVersion: apps/v1\nkind: Deployment\nmetadata: { name: ../escape }'), { code: 'empty' })
+  await assert.rejects(() => parseKubernetesManifest('#'.repeat(infrastructureFileLimit + 1)), { code: 'file-size' })
+  const many = Array.from({ length: 101 }, (_, index) =>
+    `apiVersion: apps/v1\nkind: Deployment\nmetadata: { name: app-${index} }\n`).join('---\n')
+  await assert.rejects(() => parseKubernetesManifest(many), { code: 'node-limit' })
+
+  const dangling = await parseKubernetesManifest(`
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata: { name: edge }
+spec:
+  rules:
+    - http:
+        paths:
+          - backend:
+              service:
+                name: missing
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: app }
+spec:
+  template:
+    metadata: { labels: { app: app } }
+    spec:
+      containers:
+        - name: app
+          image: app:1
+      volumes:
+        - name: data
+          persistentVolumeClaim: { claimName: missing-claim }
+---
+apiVersion: v1
+kind: Service
+metadata: { name: orphan }
+spec:
+  selector: { app: other }
+`)
+  assert.deepEqual(dangling, [
+    { kind: 'service', name: 'edge', serviceType: 'API', runtimeTags: ['Ingress'] },
+    { kind: 'service', name: 'app', serviceType: 'API', images: ['app'], runtimeTags: ['Deployment'] },
+    { kind: 'service', name: 'orphan', serviceType: 'API', runtimeTags: ['Service'] },
+  ])
+
+  const aliased = await parseKubernetesManifest(`
+x-labels: &labels
+  app: web
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: web }
+spec:
+  template:
+    metadata: { labels: *labels }
+    spec:
+      containers:
+        - { name: web, image: nginx }
+---
+apiVersion: v1
+kind: Service
+metadata: { name: web-svc }
+spec:
+  selector: { app: web }
+  ports: [{ port: 80 }]
+`)
+  assert.equal(aliased.length, 2)
+  assert.equal(aliased[1].links, undefined)
+})
+
+test('Helm values detect workloads, services, ingresses and PVCs without copying secrets', async () => {
+  const values = `
+fullnameOverride: shop
+replicaCount: 2
+image:
+  repository: nginx
+  tag: "1.27"
+  pullPolicy: IfNotPresent
+service:
+  type: ClusterIP
+  port: 80
+  targetPort: 8080
+ingress:
+  enabled: true
+  hosts:
+    - host: shop.example.com
+      paths: ["/"]
+  tls:
+    - secretName: ${redact}
+persistence:
+  enabled: true
+  size: 5Gi
+  password: ${redact}
+env:
+  TOKEN: ${redact}
+`
+  const nodes = await parseHelmValues(values)
+  assert.deepEqual(nodes, [
+    {
+      kind: 'service', name: 'shop', serviceType: 'API',
+      ports: ['80:8080'], images: ['nginx'], runtimeTags: ['Workload', 'Service'],
+      links: [{ kind: 'database', name: 'shop-pvc', label: 'mounts' }],
+    },
+    {
+      kind: 'service', name: 'shop-ingress', serviceType: 'API',
+      runtimeTags: ['Ingress'], links: [{ kind: 'service', name: 'shop', label: 'routes' }],
+    },
+    { kind: 'database', name: 'shop-pvc', engine: 'Other', runtimeTags: ['PersistentVolumeClaim'] },
+  ])
+  const resources = makeInfrastructureResources(nodes, 'Shop', 'Helm', 'Staging')
+  assert.ok(exportSchema.safeParse({ format: 'stackatlas', version: 1, exportedAt: new Date().toISOString(), resources }).success)
+  assert.doesNotMatch(JSON.stringify([nodes, resources]), /SHOULD_NOT_APPEAR|shop\.example\.com|1\.27|5Gi/)
+
+  const multi = await parseHelmValues(`
+frontend:
+  image: { repository: ghcr.io/acme/web, tag: ${redact} }
+  containerPorts: [3000]
+  service: { enabled: true, port: 3000 }
+  ingress: { enabled: true, hosts: [{ host: shop.example.com }] }
+  persistence: { enabled: false }
+database:
+  image: { repository: bitnami/postgresql, tag: "16" }
+  service:
+    enabled: true
+    ports:
+      postgresql: 5432
+  primary:
+    persistence:
+      enabled: true
+      existingClaim: shared-data
+ignored:
+  image: { repository: redis:7 }
+  ingress: { enabled: false }
+unrelated:
+  password: ${redact}
+`)
+  assert.deepEqual(multi, [
+    {
+      kind: 'service', name: 'frontend', serviceType: 'API',
+      ports: ['3000'], images: ['web'], runtimeTags: ['Workload', 'Service'],
+    },
+    {
+      kind: 'service', name: 'frontend-ingress', serviceType: 'API',
+      runtimeTags: ['Ingress'], links: [{ kind: 'service', name: 'frontend', label: 'routes' }],
+    },
+    {
+      kind: 'database', name: 'database', engine: 'PostgreSQL',
+      ports: ['5432'], images: ['postgresql'], runtimeTags: ['Workload', 'Service'],
+      links: [{ kind: 'database', name: 'shared-data', label: 'mounts' }],
+    },
+    { kind: 'database', name: 'shared-data', engine: 'Other', runtimeTags: ['PersistentVolumeClaim'] },
+    { kind: 'service', name: 'ignored', serviceType: 'Cache', images: ['redis'], runtimeTags: ['Workload'] },
+  ])
+  assert.doesNotMatch(JSON.stringify(multi), /SHOULD_NOT_APPEAR|shop\.example\.com|bitnami|ghcr\.io|"16"/)
+
+  const bitnami = await parseHelmValues(`
+image: { repository: bitnami/postgresql, tag: "16" }
+primary:
+  persistence: { enabled: true }
+`)
+  assert.deepEqual(bitnami.map(({ name }) => name), ['postgresql', 'postgresql-pvc'])
+  assert.deepEqual(bitnami[1], { kind: 'database', name: 'postgresql-pvc', engine: 'Other', runtimeTags: ['PersistentVolumeClaim'] })
+})
+
+test('Helm values reject malformed or empty input and enforce import limits', async () => {
+  await assert.rejects(() => parseHelmValues('image: [bad'), { code: 'syntax' })
+  await assert.rejects(() => parseHelmValues('- just\n- a\n- list'), { code: 'format' })
+  await assert.rejects(() => parseHelmValues('unrelated: value\n'), { code: 'empty' })
+  await assert.rejects(() => parseHelmValues('ingress: { enabled: false }\npersistence: { enabled: false }\n'), { code: 'empty' })
+  await assert.rejects(() => parseHelmValues('#'.repeat(infrastructureFileLimit + 1)), { code: 'file-size' })
+  await assert.rejects(() => parseHelmValues('"bad/path": { image: { repository: nginx } }\n'), { code: 'empty' })
+  const aliased = await parseHelmValues('defaults: &d { image: { repository: nginx } }\napp: *d\n')
+  assert.deepEqual(aliased.map(({ name }) => name), ['defaults'])
+  const many = Array.from({ length: 101 }, (_, index) =>
+    `app-${index}:\n  image:\n    repository: nginx\n`).join('')
+  await assert.rejects(() => parseHelmValues(many), { code: 'node-limit' })
+})
+
+test('YAML files and pasted YAML route between Kubernetes, Helm and Compose inputs', async () => {
+  const manifest = 'apiVersion: v1\nkind: Service\nmetadata: { name: api }\nspec: { ports: [{ port: 80 }] }\n'
+  const values = 'image: { repository: nginx }\nservice: { port: 80 }\n'
+  const compose = 'services:\n  api:\n    image: node:22\n'
+  const k8s = await readInfrastructureFile(new File([manifest], 'k8s/service.yaml'))
+  assert.equal(k8s.stack, 'Kubernetes')
+  assert.deepEqual(k8s.nodes, await parseKubernetesManifest(manifest))
+  assert.equal(k8s.projectName, undefined)
+  const helm = await readInfrastructureFile(new File([values], 'values-prod.yaml'))
+  assert.equal(helm.stack, 'Helm')
+  assert.deepEqual(helm.nodes, await parseHelmValues(values))
+  const fromContent = await readInfrastructureFile(new File([values], 'chart.yaml'))
+  assert.equal(fromContent.stack, 'Helm')
+  const docker = await readInfrastructureFile(new File([compose], 'compose.yaml'))
+  assert.equal(docker.stack, 'Docker Compose')
+  assert.deepEqual(docker.nodes, await parseCompose(compose))
+  assert.deepEqual(await parsePastedInfrastructure(`---\n${manifest}`), { stack: 'Kubernetes', nodes: await parseKubernetesManifest(manifest) })
+  assert.deepEqual(await parsePastedInfrastructure(values), { stack: 'Helm', nodes: await parseHelmValues(values) })
+  assert.deepEqual(await parsePastedInfrastructure(compose), { stack: 'Docker Compose', nodes: await parseCompose(compose) })
+})
+
+test('import node links become typed resource links and drop invalid targets', () => {
+  const nodes: NodeSpec[] = [
+    {
+      kind: 'service', name: 'gateway', serviceType: 'API',
+      links: [
+        { kind: 'service', name: 'api', label: 'HTTP' },
+        { kind: 'database', name: 'missing', label: 'SQL' },
+        { kind: 'service', name: 'gateway', label: 'self' },
+        { kind: 'service', name: 'api', label: 'duplicate' },
+      ],
+    },
+    { kind: 'service', name: 'api', serviceType: 'API' },
+  ]
+  const [project, gateway, api] = makeInfrastructureResources(nodes, 'Shop', 'Kubernetes', 'Local')
+  assert.equal(project.kind, 'project')
+  assert.ok(gateway.kind === 'service' && api.kind === 'service')
+  assert.deepEqual(gateway.linkedIds, [api.id])
+  assert.deepEqual(gateway.edgeLabels, [{ targetId: api.id, label: 'HTTP' }])
+  assert.equal(api.linkedIds, undefined)
+  assert.ok(exportSchema.safeParse({ format: 'stackatlas', version: 1, exportedAt: new Date().toISOString(), resources: [project, gateway, api] }).success)
+  assert.equal(exportSchema.safeParse({
+    format: 'stackatlas', version: 1, exportedAt: new Date().toISOString(),
+    resources: [project, gateway, api].map((resource) => resource.id === gateway.id ? { ...resource, linkedIds: [api.id, gateway.id] } : resource),
+  }).success, false)
 })

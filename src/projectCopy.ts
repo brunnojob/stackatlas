@@ -44,8 +44,16 @@ export function copyProjectStack(project: Project, resources: Resource[], suffix
       case 'subscription':
         return { ...resource, id, name, amount: 0 }
       case 'database':
-      case 'service':
-        return { ...resource, ...(resource.edgeLabels && { edgeLabels: labelsFor(resource) }), id, name, subscriptionIds: resource.subscriptionIds.map(getCopyId) }
+      case 'service': {
+        const linkedIds = resource.linkedIds?.filter((link) => copyIds.has(link)).map(getCopyId)
+        const copy: Resource = {
+          ...resource, ...(resource.edgeLabels && { edgeLabels: labelsFor(resource) }),
+          id, name, subscriptionIds: resource.subscriptionIds.map(getCopyId),
+        }
+        if (linkedIds?.length) copy.linkedIds = linkedIds
+        else delete copy.linkedIds
+        return copy
+      }
     }
   })
   return { project: copy, resources: [copy, ...linkedCopies] }

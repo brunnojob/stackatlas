@@ -1,4 +1,4 @@
-import { resourceNameLimit, shortTextLimit, type Database, type Project, type Resource, type Service } from './model'
+import { edgeLabelLimit, resourceNameLimit, shortTextLimit, type Database, type Project, type Resource, type Service } from './model'
 
 export const infrastructureFileLimit = 1024 * 1024
 export const infrastructureNodeLimit = 100
@@ -6,7 +6,16 @@ const portLimit = 20
 // Table names are saved in the notes, so they have to fit in contextLimit.
 const tableTextLimit = 2000
 
-export type NodeSpec = { name: string; ports?: string[]; tables?: string[]; runtimeTags?: string[] } & (
+export type NodeKind = 'service' | 'database'
+export type NodeLink = { kind: NodeKind; name: string; label?: string }
+export type NodeSpec = {
+  name: string
+  ports?: string[]
+  tables?: string[]
+  runtimeTags?: string[]
+  images?: string[]
+  links?: NodeLink[]
+} & (
   | { kind: 'service'; serviceType: Service['serviceType'] }
   | { kind: 'database'; engine: Database['engine'] }
 )
@@ -144,9 +153,11 @@ function officialImage(image: string): string {
 
 const dataImages = new Map<string, NodeSpec>([
   ['postgres', { kind: 'database', name: 'PostgreSQL', engine: 'PostgreSQL' }],
+  ['postgresql', { kind: 'database', name: 'PostgreSQL', engine: 'PostgreSQL' }],
   ['mysql', { kind: 'database', name: 'MySQL', engine: 'MySQL' }],
   ['mariadb', { kind: 'database', name: 'MariaDB', engine: 'MariaDB' }],
   ['mongo', { kind: 'database', name: 'MongoDB', engine: 'MongoDB' }],
+  ['mongodb', { kind: 'database', name: 'MongoDB', engine: 'MongoDB' }],
   ['redis', { kind: 'service', name: 'Redis', serviceType: 'Cache' }],
 ])
 
@@ -593,6 +604,586 @@ export function parseSqlSchema(text: string): Detected {
   return { stack: 'SQL', nodes: [withTables(schemaDatabase(dialect), [...created, ...referenced])] }
 }
 
+const imageHintLimit = 10
+const kubernetesKinds = new Set(['Deployment', 'StatefulSet', 'Service', 'Ingress', 'PersistentVolumeClaim'])
+const helmComponentKeys = ['image', 'service', 'ingress', 'persistence', 'containerPort', 'containerPorts']
+const helmBlockKeys = new Set(['image', 'service', 'ingress', 'persistence', 'replicaCount', 'fullnameOverride', 'nameOverride'])
+
+type YamlModule = typeof import('yaml')
+
+/** Convert YAML nodes to plain values without resolving aliases or custom tags. */
+function plainYaml(node: unknown, yaml: YamlModule, depth = 0): unknown {
+  if (depth > 64) throw new InfrastructureImportError('format')
+  if (yaml.isScalar(node)) return node.value
+  if (yaml.isSeq(node)) return node.items.map((item) => plainYaml(item, yaml, depth + 1))
+  if (yaml.isMap(node)) {
+    const result: Record<string, unknown> = {}
+    for (const pair of node.items) {
+      const key = plainYaml(pair.key, yaml, depth + 1)
+      if (typeof key !== 'string') continue
+      const value = plainYaml(pair.value, yaml, depth + 1)
+      Object.defineProperty(result, key, { value, enumerable: true, configurable: true, writable: true })
+    }
+    return result
+  }
+  return undefined
+}
+
+async function parsePlainYamlDocuments(text: string): Promise<unknown[]> {
+  checkSize(text)
+  const yaml = await import('yaml')
+  let documents: ReturnType<typeof yaml.parseAllDocuments>
+  try { documents = yaml.parseAllDocuments(text, { version: '1.2', schema: 'core', stringKeys: true }) }
+  catch { throw new InfrastructureImportError('syntax') }
+  if (documents.some((document) => document.errors.length)) throw new InfrastructureImportError('syntax')
+  return documents
+    .flatMap((document) => document.contents == null ? [] : [plainYaml(document.contents, yaml)])
+    .filter((document) => document !== undefined && document !== null)
+}
+
+function ownValue(record: Record<string, unknown>, key: string): unknown {
+  return Object.hasOwn(record, key) ? record[key] : undefined
+}
+
+function stringValue(value: unknown): string | undefined {
+  if (typeof value === 'string') return value
+  return typeof value === 'number' || typeof value === 'boolean' ? String(value) : undefined
+}
+
+function numberValue(value: unknown): number | undefined {
+  if (typeof value === 'number' && Number.isInteger(value)) return value
+  if (typeof value === 'string' && /^\d{1,5}$/.test(value.trim())) return Number(value.trim())
+  return undefined
+}
+
+function stringMap(value: unknown): Record<string, string> {
+  const record = object(value)
+  if (!record) return {}
+  const result: Record<string, string> = {}
+  for (const [key, item] of Object.entries(record)) {
+    const text = stringValue(item)
+    if (text !== undefined) Object.defineProperty(result, key, { value: text, enumerable: true, configurable: true, writable: true })
+  }
+  return result
+}
+
+function arrayValue(value: unknown): unknown[] {
+  return Array.isArray(value) ? value : []
+}
+
+function imageDetails(image: string): { hint?: string; data?: NodeSpec } {
+  const trimmed = image.trim()
+  if (!trimmed || trimmed.includes('${') || trimmed.includes('{{')) return {}
+  const cleaned = officialImage(trimmed.toLowerCase())
+  const segment = cleaned.split('/').at(-1)
+  const hint = segment && /^[a-z0-9][a-z0-9._-]{0,63}$/.test(segment) ? segment : undefined
+  const data = dataImages.get(cleaned) ?? (hint ? dataImages.get(hint) : undefined)
+  return { ...(hint ? { hint } : {}), ...(data ? { data } : {}) }
+}
+
+const k8sNamePattern = /^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?$/
+const helmNamePattern = /^[a-zA-Z0-9][a-zA-Z0-9._-]*$/
+
+function k8sResourceName(value: unknown): string | undefined {
+  return name(value, k8sNamePattern)
+}
+
+type DraftNode = {
+  kind: NodeKind
+  name: string
+  serviceType?: Service['serviceType']
+  engine?: Database['engine']
+  ports: string[]
+  images: string[]
+  runtimeTags: string[]
+  links: Map<string, string>
+}
+
+function addUnique(target: string[], values: readonly string[], limit: number) {
+  for (const value of values) {
+    if (target.length >= limit) break
+    if (!target.includes(value)) target.push(value)
+  }
+}
+
+function draftStore() {
+  const nodes = new Map<string, DraftNode>()
+  const order: string[] = []
+  function ensure(kind: NodeKind, nodeName: string, init?: { serviceType?: Service['serviceType']; engine?: Database['engine'] }) {
+    const key = `${kind}:${nodeName}`
+    let node = nodes.get(key)
+    if (!node) {
+      if (nodes.size >= infrastructureNodeLimit) throw new InfrastructureImportError('node-limit')
+      node = {
+        kind, name: nodeName,
+        ...(kind === 'service' ? { serviceType: init?.serviceType ?? 'API' } : { engine: init?.engine ?? 'Other' }),
+        ports: [], images: [], runtimeTags: [], links: new Map(),
+      }
+      nodes.set(key, node)
+      order.push(key)
+    } else if (kind === 'service') {
+      if (init?.serviceType && init.serviceType !== 'API' && node.serviceType === 'API') node.serviceType = init.serviceType
+    } else if (init?.engine && init.engine !== 'Other' && node.engine === 'Other') {
+      node.engine = init.engine
+    }
+    return { key, node }
+  }
+  function link(fromKey: string, toKey: string, label: string) {
+    if (fromKey === toKey) return
+    const node = nodes.get(fromKey)
+    if (node && nodes.has(toKey) && !node.links.has(toKey)) node.links.set(toKey, label)
+  }
+  function finish(): NodeSpec[] {
+    if (!nodes.size) throw new InfrastructureImportError('empty')
+    return order.map((key) => {
+      const node = nodes.get(key)!
+      const spec: NodeSpec = node.kind === 'database'
+        ? { kind: 'database', name: node.name, engine: node.engine ?? 'Other' }
+        : { kind: 'service', name: node.name, serviceType: node.serviceType ?? 'API' }
+      if (node.ports.length) spec.ports = node.ports
+      if (node.images.length) spec.images = node.images
+      if (node.runtimeTags.length) spec.runtimeTags = node.runtimeTags
+      const links = [...node.links].flatMap(([targetKey, label]) => {
+        const target = nodes.get(targetKey)
+        return target ? [{ kind: target.kind, name: target.name, label }] : []
+      })
+      if (links.length) spec.links = links
+      return spec
+    })
+  }
+  return { nodes, ensure, link, finish }
+}
+
+function uniqueNodeName(base: string, suffix: string, used: Set<string>): string {
+  if (!used.has(base)) {
+    used.add(base)
+    return base
+  }
+  return suffixedNodeName(base, suffix, used)
+}
+
+function suffixedNodeName(base: string, suffix: string, used: Set<string>): string {
+  for (let index = 1; ; index++) {
+    const tail = index === 1 ? `-${suffix}` : `-${suffix}-${index}`
+    const candidate = base.slice(0, resourceNameLimit - tail.length).replace(/[\uD800-\uDBFF]$/, '') + tail
+    if (!used.has(candidate)) {
+      used.add(candidate)
+      return candidate
+    }
+  }
+}
+
+function containerHighlights(spec: Record<string, unknown>) {
+  const images: string[] = []
+  const ports: string[] = []
+  let data: NodeSpec | undefined
+  for (const raw of arrayValue(ownValue(spec, 'containers'))) {
+    const container = object(raw)
+    if (!container) continue
+    const image = stringValue(ownValue(container, 'image'))
+    if (image) {
+      const details = imageDetails(image)
+      if (details.hint) addUnique(images, [details.hint], imageHintLimit)
+      if (!data && details.data) data = details.data
+    }
+    for (const rawPort of arrayValue(ownValue(container, 'ports'))) {
+      const port = object(rawPort)
+      if (!port) continue
+      const target = numberValue(ownValue(port, 'containerPort'))
+      if (target === undefined) continue
+      const label = portLabel(String(target), '', stringValue(ownValue(port, 'protocol')) ?? '')
+      if (label) addUnique(ports, [label], portLimit)
+    }
+  }
+  return { images, ports, data }
+}
+
+function kubernetesServicePorts(spec: Record<string, unknown>): string[] {
+  const ports: string[] = []
+  for (const raw of arrayValue(ownValue(spec, 'ports'))) {
+    const item = object(raw)
+    if (!item) continue
+    const port = numberValue(ownValue(item, 'port'))
+    if (port === undefined) continue
+    const target = numberValue(ownValue(item, 'targetPort'))
+    const protocol = stringValue(ownValue(item, 'protocol')) ?? ''
+    const label = target !== undefined && target !== port
+      ? portLabel(String(target), String(port), protocol)
+      : portLabel(String(port), '', protocol)
+    if (label) addUnique(ports, [label], portLimit)
+  }
+  return ports
+}
+
+function kubernetesIngressBackends(spec: Record<string, unknown>): { backends: string[]; ports: string[] } {
+  const backends: string[] = []
+  const ports: string[] = []
+  function addBackend(raw: unknown) {
+    const backend = object(raw)
+    if (!backend) return
+    const service = object(ownValue(backend, 'service'))
+    const serviceName = service ? stringValue(ownValue(service, 'name')) : stringValue(ownValue(backend, 'serviceName'))
+    const target = k8sResourceName(serviceName)
+    if (target) addUnique(backends, [target], infrastructureNodeLimit)
+    const portBlock = service ? object(ownValue(service, 'port')) : undefined
+    const portNumber = portBlock ? numberValue(ownValue(portBlock, 'number')) : numberValue(ownValue(backend, 'servicePort'))
+    if (portNumber !== undefined) {
+      const label = portLabel(String(portNumber), '', '')
+      if (label) addUnique(ports, [label], portLimit)
+    }
+  }
+  addBackend(ownValue(spec, 'defaultBackend'))
+  for (const rawRule of arrayValue(ownValue(spec, 'rules'))) {
+    const rule = object(rawRule)
+    const http = rule ? object(ownValue(rule, 'http')) : undefined
+    for (const rawPath of arrayValue(http ? ownValue(http, 'paths') : undefined)) {
+      const path = object(rawPath)
+      if (path) addBackend(ownValue(path, 'backend'))
+    }
+  }
+  return { backends, ports }
+}
+
+function isKubernetesDocument(value: unknown): boolean {
+  const record = object(value)
+  if (!record) return false
+  const kind = stringValue(ownValue(record, 'kind'))
+  if (!kind) return false
+  const apiVersion = stringValue(ownValue(record, 'apiVersion'))
+  return Boolean(apiVersion) || kubernetesKinds.has(kind) || (kind.endsWith('List') && Array.isArray(ownValue(record, 'items')))
+}
+
+function helmComponent(value: unknown): Record<string, unknown> | undefined {
+  const block = object(value)
+  return block && helmComponentKeys.some((key) => Object.hasOwn(block, key)) ? block : undefined
+}
+
+function isHelmValuesShape(value: unknown): boolean {
+  const root = object(value)
+  if (!root || object(ownValue(root, 'services'))) return false
+  if (['image', 'service', 'ingress', 'persistence', 'replicaCount', 'containerPort', 'containerPorts', 'fullnameOverride', 'nameOverride']
+    .some((key) => Object.hasOwn(root, key))) return true
+  return Object.entries(root).some(([key, item]) => !helmBlockKeys.has(key) && Boolean(helmComponent(item)))
+}
+
+/** Read workload, service, ingress and PVC declarations only; environment, annotations and secrets are never copied. */
+export async function parseKubernetesManifest(text: string): Promise<NodeSpec[]> {
+  const documents = await parsePlainYamlDocuments(text)
+  if (!documents.length) throw new InfrastructureImportError('empty')
+  if (!documents.some((document) => object(document))) throw new InfrastructureImportError('format')
+  const records: Record<string, unknown>[] = []
+  const collect = (value: unknown) => {
+    const record = object(value)
+    if (!record) return
+    const kind = stringValue(ownValue(record, 'kind'))
+    if (kind === 'List' || (kind?.endsWith('List') && Array.isArray(ownValue(record, 'items')))) {
+      for (const item of arrayValue(ownValue(record, 'items'))) collect(item)
+      return
+    }
+    records.push(record)
+  }
+  for (const document of documents) collect(document)
+
+  type Workload = {
+    type: 'workload'
+    name: string
+    role: string
+    nodeKind: NodeKind
+    serviceType: Service['serviceType']
+    engine: Database['engine']
+    labels: Record<string, string>
+    ports: string[]
+    images: string[]
+    claims: string[]
+  }
+  type ServiceObject = { type: 'service'; name: string; ports: string[]; selector: Record<string, string> }
+  type IngressObject = { type: 'ingress'; name: string; backends: string[]; ports: string[] }
+  type PvcObject = { type: 'pvc'; name: string }
+  const entries: (Workload | ServiceObject | IngressObject | PvcObject)[] = []
+
+  for (const record of records) {
+    const kind = stringValue(ownValue(record, 'kind'))
+    if (!kind || !kubernetesKinds.has(kind)) continue
+    const metadata = object(ownValue(record, 'metadata'))
+    const resourceName = metadata ? k8sResourceName(ownValue(metadata, 'name')) : undefined
+    if (!resourceName) continue
+    const spec = object(ownValue(record, 'spec')) ?? {}
+    if (kind === 'Deployment' || kind === 'StatefulSet') {
+      const template = object(ownValue(spec, 'template'))
+      const templateMetadata = template ? object(ownValue(template, 'metadata')) : undefined
+      const podSpec = (template ? object(ownValue(template, 'spec')) : undefined) ?? {}
+      const templateLabels = stringMap(templateMetadata ? ownValue(templateMetadata, 'labels') : undefined)
+      const labels = Object.keys(templateLabels).length ? templateLabels : stringMap(metadata ? ownValue(metadata, 'labels') : undefined)
+      const highlights = containerHighlights(podSpec)
+      const claims: string[] = []
+      for (const rawVolume of arrayValue(ownValue(podSpec, 'volumes'))) {
+        const volume = object(rawVolume)
+        const claimBlock = volume ? object(ownValue(volume, 'persistentVolumeClaim')) : undefined
+        const claim = k8sResourceName(claimBlock ? ownValue(claimBlock, 'claimName') : undefined)
+        if (claim) addUnique(claims, [claim], infrastructureNodeLimit)
+      }
+      const data = highlights.data
+      entries.push({
+        type: 'workload', name: resourceName, role: kind,
+        nodeKind: data?.kind === 'database' ? 'database' : 'service',
+        serviceType: data?.kind === 'service' ? data.serviceType : 'API',
+        engine: data?.kind === 'database' ? data.engine : 'Other',
+        labels, ports: highlights.ports, images: highlights.images, claims,
+      })
+    } else if (kind === 'Service') {
+      entries.push({
+        type: 'service', name: resourceName,
+        ports: kubernetesServicePorts(spec),
+        selector: stringMap(ownValue(spec, 'selector')),
+      })
+    } else if (kind === 'Ingress') {
+      const { backends, ports } = kubernetesIngressBackends(spec)
+      entries.push({ type: 'ingress', name: resourceName, backends, ports })
+    } else if (kind === 'PersistentVolumeClaim') {
+      entries.push({ type: 'pvc', name: resourceName })
+    }
+  }
+
+  const serviceNames = new Set<string>()
+  const databaseNames = new Set<string>()
+  for (const entry of entries) {
+    if (entry.type === 'workload') (entry.nodeKind === 'database' ? databaseNames : serviceNames).add(entry.name)
+    if (entry.type === 'service') serviceNames.add(entry.name)
+  }
+  const store = draftStore()
+  const workloadKeys: { entry: Workload; key: string }[] = []
+  const serviceKeys: { entry: ServiceObject; key: string }[] = []
+  const ingressKeys: { entry: IngressObject; key: string }[] = []
+  const pvcKeys = new Map<string, string>()
+
+  for (const entry of entries) {
+    if (entry.type === 'workload') {
+      const { key, node } = store.ensure(entry.nodeKind, entry.name, { serviceType: entry.serviceType, engine: entry.engine })
+      addUnique(node.ports, entry.ports, portLimit)
+      addUnique(node.images, entry.images, imageHintLimit)
+      addUnique(node.runtimeTags, [entry.role], imageHintLimit)
+      workloadKeys.push({ entry, key })
+    } else if (entry.type === 'service') {
+      const { key, node } = store.ensure('service', entry.name, { serviceType: 'API' })
+      addUnique(node.ports, entry.ports, portLimit)
+      addUnique(node.runtimeTags, ['Service'], imageHintLimit)
+      serviceKeys.push({ entry, key })
+    } else if (entry.type === 'ingress') {
+      const nodeName = uniqueNodeName(entry.name, 'ingress', serviceNames)
+      const { key, node } = store.ensure('service', nodeName, { serviceType: 'API' })
+      addUnique(node.ports, entry.ports, portLimit)
+      addUnique(node.runtimeTags, ['Ingress'], imageHintLimit)
+      ingressKeys.push({ entry, key })
+    } else {
+      const existing = pvcKeys.get(entry.name)
+      if (existing) continue
+      const nodeName = uniqueNodeName(entry.name, 'pvc', databaseNames)
+      const { key, node } = store.ensure('database', nodeName, { engine: 'Other' })
+      addUnique(node.runtimeTags, ['PersistentVolumeClaim'], imageHintLimit)
+      pvcKeys.set(entry.name, key)
+    }
+  }
+
+  for (const { entry, key } of serviceKeys) {
+    const selector = Object.entries(entry.selector)
+    if (!selector.length) continue
+    for (const workload of workloadKeys) {
+      if (selector.every(([label, value]) => Object.hasOwn(workload.entry.labels, label) && workload.entry.labels[label] === value)) {
+        store.link(key, workload.key, 'selector')
+      }
+    }
+  }
+  for (const { entry, key } of ingressKeys) {
+    for (const backend of entry.backends) {
+      const target = `service:${backend}`
+      if (store.nodes.has(target)) store.link(key, target, 'routes')
+    }
+  }
+  for (const { entry, key } of workloadKeys) {
+    for (const claim of entry.claims) {
+      const target = pvcKeys.get(claim)
+      if (target) store.link(key, target, 'mounts')
+    }
+  }
+  return store.finish()
+}
+
+function helmEnabled(value: unknown): boolean {
+  return value !== false && value !== 'false'
+}
+
+function helmNested(block: Record<string, unknown>, key: string): Record<string, unknown> | undefined {
+  const direct = object(ownValue(block, key))
+  if (direct) return direct
+  for (const parent of ['primary', 'master', 'server', 'worker', 'default']) {
+    const nested = object(ownValue(block, parent))
+    if (!nested) continue
+    const value = object(ownValue(nested, key))
+    if (value) return value
+  }
+  return undefined
+}
+
+function helmImage(block: Record<string, unknown>): string | undefined {
+  const raw = ownValue(block, 'image')
+  if (typeof raw === 'string') return raw
+  const map = object(raw)
+  return map ? stringValue(ownValue(map, 'repository')) ?? stringValue(ownValue(map, 'name')) : undefined
+}
+
+function helmPort(port: number, target: number | undefined, protocol: string): string | undefined {
+  return target !== undefined && target !== port
+    ? portLabel(String(target), String(port), protocol)
+    : portLabel(String(port), '', protocol)
+}
+
+function helmServicePorts(block: Record<string, unknown>): string[] {
+  const ports: string[] = []
+  const protocol = stringValue(ownValue(block, 'protocol')) ?? ''
+  const add = (portRaw: unknown, targetRaw: unknown, protocolRaw: string) => {
+    const port = numberValue(portRaw)
+    if (port === undefined) return
+    const label = helmPort(port, numberValue(targetRaw), protocolRaw)
+    if (label) addUnique(ports, [label], portLimit)
+  }
+  add(ownValue(block, 'port'), ownValue(block, 'targetPort'), protocol)
+  const rawPorts = ownValue(block, 'ports')
+  if (Array.isArray(rawPorts)) {
+    for (const item of rawPorts) {
+      const map = object(item)
+      if (map) add(ownValue(map, 'port') ?? ownValue(map, 'containerPort'), ownValue(map, 'targetPort'), stringValue(ownValue(map, 'protocol')) ?? protocol)
+      else add(item, undefined, protocol)
+    }
+  } else {
+    const map = object(rawPorts)
+    if (map) {
+      for (const item of Object.values(map)) {
+        const nested = object(item)
+        if (nested) add(ownValue(nested, 'port') ?? ownValue(nested, 'containerPort'), ownValue(nested, 'targetPort'), stringValue(ownValue(nested, 'protocol')) ?? protocol)
+        else add(item, undefined, protocol)
+      }
+    }
+  }
+  return ports
+}
+
+function helmContainerPorts(block: Record<string, unknown>): string[] {
+  const ports: string[] = []
+  const add = (portRaw: unknown, protocol: string) => {
+    const port = numberValue(portRaw)
+    if (port === undefined) return
+    const label = portLabel(String(port), '', protocol)
+    if (label) addUnique(ports, [label], portLimit)
+  }
+  const parse = (value: unknown, protocol: string) => {
+    if (Array.isArray(value)) {
+      for (const item of value) parse(item, protocol)
+      return
+    }
+    const map = object(value)
+    if (map) {
+      add(ownValue(map, 'containerPort') ?? ownValue(map, 'port'), stringValue(ownValue(map, 'protocol')) ?? protocol)
+    } else add(value, protocol)
+  }
+  for (const key of ['containerPort', 'containerPorts', 'ports']) {
+    const value = ownValue(block, key)
+    if (value !== undefined) parse(value, '')
+  }
+  return ports
+}
+
+function helmIngressClue(block: Record<string, unknown>): boolean {
+  const hosts = ownValue(block, 'hosts')
+  const hostname = stringValue(ownValue(block, 'hostname'))
+  return ownValue(block, 'enabled') === true || (Array.isArray(hosts) && hosts.length > 0) || Boolean(hostname)
+}
+
+/** Read common Helm values blocks into linked workload, service, ingress and PVC nodes without copying values. */
+export async function parseHelmValues(text: string): Promise<NodeSpec[]> {
+  const documents = await parsePlainYamlDocuments(text)
+  if (!documents.length) throw new InfrastructureImportError('empty')
+  if (documents.length !== 1) throw new InfrastructureImportError('format')
+  const root = object(documents[0])
+  if (!root) throw new InfrastructureImportError('format')
+
+  const components: { base: string; block: Record<string, unknown> }[] = []
+  const rootBlock = helmComponent(root)
+  if (rootBlock) {
+    const image = helmImage(rootBlock)
+    const hint = image ? imageDetails(image).hint : undefined
+    const override = name(stringValue(ownValue(rootBlock, 'fullnameOverride')), helmNamePattern)
+      ?? name(stringValue(ownValue(rootBlock, 'nameOverride')), helmNamePattern)
+    const base = override ?? hint ?? 'app'
+    components.push({ base, block: rootBlock })
+  }
+  const nestedParents = new Set(['primary', 'master', 'server', 'worker', 'default'])
+  for (const [key, value] of Object.entries(root)) {
+    if (helmBlockKeys.has(key) || (rootBlock && nestedParents.has(key))) continue
+    const block = helmComponent(value)
+    const base = name(key, helmNamePattern)
+    if (block && base) components.push({ base, block })
+  }
+  if (!components.length) throw new InfrastructureImportError('empty')
+
+  const usedServiceNames = new Set<string>()
+  const usedDatabaseNames = new Set<string>()
+  const kinds = components.map(({ block }) => {
+    const image = helmImage(block)
+    const data = image ? imageDetails(image).data : undefined
+    return data?.kind === 'database'
+      ? { kind: 'database' as const, engine: data.engine }
+      : { kind: 'service' as const, serviceType: data?.kind === 'service' ? data.serviceType : 'API' as const }
+  })
+  components.forEach(({ base }, index) => (kinds[index].kind === 'database' ? usedDatabaseNames : usedServiceNames).add(base))
+
+  const store = draftStore()
+  for (const [index, { base, block }] of components.entries()) {
+    const kind = kinds[index]
+    const image = helmImage(block)
+    const details = image ? imageDetails(image) : {}
+    const containerPorts = helmContainerPorts(block)
+    const serviceBlock = helmNested(block, 'service')
+    const serviceEnabled = Boolean(serviceBlock && helmEnabled(ownValue(serviceBlock, 'enabled')))
+    const servicePorts = serviceBlock && serviceEnabled ? helmServicePorts(serviceBlock) : []
+    const hasBase = Boolean(image || containerPorts.length || serviceEnabled)
+    const baseKey = `${kind.kind}:${base}`
+    if (hasBase) {
+      const { node } = store.ensure(kind.kind, base, kind.kind === 'database' ? { engine: kind.engine } : { serviceType: kind.serviceType })
+      addUnique(node.ports, [...containerPorts, ...servicePorts], portLimit)
+      if (details.hint) addUnique(node.images, [details.hint], imageHintLimit)
+      if (image || containerPorts.length) addUnique(node.runtimeTags, ['Workload'], imageHintLimit)
+      if (serviceEnabled) addUnique(node.runtimeTags, ['Service'], imageHintLimit)
+    }
+
+    const ingress = helmNested(block, 'ingress')
+    if (ingress && helmEnabled(ownValue(ingress, 'enabled')) && helmIngressClue(ingress)) {
+      const ingressName = suffixedNodeName(base, 'ingress', usedServiceNames)
+      const { key, node } = store.ensure('service', ingressName, { serviceType: 'API' })
+      addUnique(node.runtimeTags, ['Ingress'], imageHintLimit)
+      if (store.nodes.has(baseKey)) store.link(key, baseKey, 'routes')
+    }
+
+    const persistence = helmNested(block, 'persistence')
+    if (persistence && helmEnabled(ownValue(persistence, 'enabled'))) {
+      const existingClaim = name(stringValue(ownValue(persistence, 'existingClaim')), helmNamePattern)
+      const pvcName = existingClaim ?? suffixedNodeName(base, 'pvc', usedDatabaseNames)
+      const { key, node } = store.ensure('database', pvcName, { engine: 'Other' })
+      addUnique(node.runtimeTags, ['PersistentVolumeClaim'], imageHintLimit)
+      if (store.nodes.has(baseKey)) store.link(baseKey, key, 'mounts')
+    }
+  }
+  return store.finish()
+}
+
+async function detectYamlKind(text: string): Promise<'kubernetes' | 'helm' | 'compose'> {
+  try {
+    const documents = await parsePlainYamlDocuments(text)
+    if (documents.some(isKubernetesDocument)) return 'kubernetes'
+    if (documents.length === 1 && isHelmValuesShape(documents[0])) return 'helm'
+  } catch {}
+  return 'compose'
+}
+
 /** Route by the first declaration, so Compose environment entries stay inside YAML. */
 export async function parsePastedInfrastructure(text: string, includeDev = false): Promise<Detected> {
   checkSize(text)
@@ -605,6 +1196,9 @@ export async function parsePastedInfrastructure(text: string, includeDev = false
   if (/^\[+[\w.-]+\]+\s*(?:#|$)/.test(first)) return parsePyprojectToml(text, includeDev)
   if (/^(?:export\s+)?[\w]+\s*=/.test(first)) return parseEnvExample(text)
   if (/^(?:FROM|ARG)\s+[^:\s]/i.test(first)) return parseDockerfile(text)
+  const yamlKind = await detectYamlKind(text)
+  if (yamlKind === 'kubernetes') return { stack: 'Kubernetes', nodes: await parseKubernetesManifest(text) }
+  if (yamlKind === 'helm') return { stack: 'Helm', nodes: await parseHelmValues(text) }
   return { stack: 'Docker Compose', nodes: await parseCompose(text) }
 }
 
@@ -616,7 +1210,14 @@ export async function readInfrastructureFile(file: File, includeDev = false) {
   }
   if (/^(?:dockerfile|containerfile)(?:\..+)?$|\.dockerfile$/.test(filename)) return { ...parseDockerfile(await file.text()), projectName: undefined }
   if (/\.ya?ml$/.test(filename)) {
-    return { stack: 'Docker Compose', nodes: await parseCompose(await file.text()), projectName: undefined } as const
+    if (/^values(?:[-.].*)?\.ya?ml$/.test(filename)) {
+      return { stack: 'Helm', nodes: await parseHelmValues(await file.text()), projectName: undefined } as const
+    }
+    const text = await file.text()
+    const yamlKind = await detectYamlKind(text)
+    if (yamlKind === 'kubernetes') return { stack: 'Kubernetes', nodes: await parseKubernetesManifest(text), projectName: undefined } as const
+    if (yamlKind === 'helm') return { stack: 'Helm', nodes: await parseHelmValues(text), projectName: undefined } as const
+    return { stack: 'Docker Compose', nodes: await parseCompose(text), projectName: undefined } as const
   }
   if (filename.endsWith('.prisma')) return { ...parsePrismaSchema(await file.text()), projectName: undefined }
   if (/\.[cm]?[jt]s$/.test(filename)) return { ...parseDrizzleSchema(await file.text()), projectName: undefined }
@@ -634,17 +1235,51 @@ export function makeInfrastructureMembers(
   nodes: readonly NodeSpec[], environment: Service['environment'], portsNote = (ports: string) => `Ports: ${ports}`,
   tablesNote = (tables: string) => `Tables: ${tables}`,
   runtimeNote = (tags: string) => `Runtime tags: ${tags}`,
+  imagesNote = (images: string) => `Images: ${images}`,
 ): (Database | Service)[] {
-  return nodes.map(({ ports, tables, runtimeTags, ...node }) => ({
-    ...node, id: crypto.randomUUID(), notes: ports ? portsNote(ports.join(', ')) : tables ? tablesNote(tables.join(', ')) : runtimeTags ? runtimeNote(runtimeTags.join(', ')) : '', environment, status: 'Paused', subscriptionIds: [],
-  }))
+  const members = nodes.map(({ ports, tables, runtimeTags, images, links: _links, ...node }) => {
+    const notes = [
+      ports?.length ? portsNote(ports.join(', ')) : '',
+      images?.length ? imagesNote(images.join(', ')) : '',
+      tables?.length ? tablesNote(tables.join(', ')) : '',
+      runtimeTags?.length ? runtimeNote(runtimeTags.join(', ')) : '',
+    ].filter(Boolean).join('; ')
+    return {
+      ...node, id: crypto.randomUUID(), notes, environment, status: 'Paused' as const, subscriptionIds: [],
+    }
+  })
+  const ids = new Map<string, string>()
+  for (const member of members) {
+    const key = `${member.kind}:${member.name}`
+    if (!ids.has(key)) ids.set(key, member.id)
+  }
+  return members.map((member, index) => {
+    const links = nodes[index].links ?? []
+    const seen = new Set<string>()
+    const linkedIds: string[] = []
+    const edgeLabels: { targetId: string; label: string }[] = []
+    for (const link of links) {
+      const targetId = ids.get(`${link.kind}:${link.name}`)
+      if (!targetId || targetId === member.id || seen.has(targetId)) continue
+      seen.add(targetId)
+      linkedIds.push(targetId)
+      const label = link.label?.trim()
+      if (label && label.length <= edgeLabelLimit && !/[\u0000-\u001f\u007f]/.test(label)) edgeLabels.push({ targetId, label })
+    }
+    return {
+      ...member,
+      ...(linkedIds.length ? { linkedIds } : {}),
+      ...(edgeLabels.length ? { edgeLabels } : {}),
+    }
+  })
 }
 
 export function makeInfrastructureResources(
   nodes: readonly NodeSpec[], projectName: string, stack: string, environment: Service['environment'],
   portsNote?: (ports: string) => string, tablesNote?: (tables: string) => string, runtimeNote?: (tags: string) => string,
+  imagesNote?: (images: string) => string,
 ): Resource[] {
-  const members = makeInfrastructureMembers(nodes, environment, portsNote, tablesNote, runtimeNote)
+  const members = makeInfrastructureMembers(nodes, environment, portsNote, tablesNote, runtimeNote, imagesNote)
   const project: Project = {
     kind: 'project', id: crypto.randomUUID(), name: projectName, notes: '', repository: '',
     stack, status: 'Paused', nextSteps: '', subscriptionIds: [],
