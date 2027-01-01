@@ -1,5 +1,5 @@
 import { Position, getSmoothStepPath } from '@xyflow/react'
-import type { NodeStatus, ResourceKind } from './model'
+import type { EdgeStyle, NodeStatus, ResourceKind } from './model'
 
 export type ExportNode = {
   id: string
@@ -11,7 +11,7 @@ export type ExportNode = {
   status: string
   nodeStatus?: NodeStatus
 }
-type ExportEdge = { source: string; target: string; label?: string }
+type ExportEdge = { source: string; target: string; label?: string; style?: EdgeStyle; flow?: boolean }
 type Palette = {
   canvas: string
   surface: string
@@ -160,7 +160,7 @@ export function makeTopologySvg(nodes: ExportNode[], edges: ExportEdge[], palett
     byId.set(node.id, node)
   }
   const obstacles: DiagramRect[] = nodes.map(({ x, y }) => ({ x, y, width: nodeWidth, height: nodeHeight }))
-  const connections = edges.flatMap(({ source, target, label }) => {
+  const connections = edges.flatMap(({ source, target, label, style, flow }) => {
     const from = byId.get(source), to = byId.get(target)
     if (!from || !to) return []
     const [path, labelX, labelY] = topologyConnectionPath(
@@ -182,7 +182,7 @@ export function makeTopologySvg(nodes: ExportNode[], edges: ExportEdge[], palett
       top = Math.min(top, badge.y)
       bottom = Math.max(bottom, badge.y + badge.height)
     }
-    return [{ path, edge: palette.kinds[from.kind].edge, kind: from.kind, text, labelX, labelY, badge }]
+    return [{ path, edge: palette.kinds[from.kind].edge, kind: from.kind, text, labelX, labelY, badge, style, flow }]
   })
   const width = Math.ceil(right - left + padding * 2)
   const height = Math.ceil(bottom - top + padding * 2)
@@ -190,8 +190,13 @@ export function makeTopologySvg(nodes: ExportNode[], edges: ExportEdge[], palett
   const colors = Object.entries(palette.kinds)
   const markers = colors.map(([kind, { edge }]) =>
     `<marker id="arrow-${kind}" viewBox="0 0 10 10" refX="10" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M 0 0 L 10 5 L 0 10 Z" fill="${escapeXml(edge)}"/></marker>`).join('')
-  const connectionPaths = connections.map(({ path, edge, kind }) =>
-    `<path d="${path}" fill="none" stroke="${escapeXml(edge)}" stroke-width="1.5" marker-end="url(#arrow-${kind})"/>`).join('')
+  const flowStyle = connections.some(({ flow }) => flow)
+    ? '<style>.edge-flow{animation:edge-flow 1.2s linear infinite}@keyframes edge-flow{to{stroke-dashoffset:-20}}@media (prefers-reduced-motion:reduce){.edge-flow{animation:none}}</style>'
+    : ''
+  const connectionPaths = connections.map(({ path, edge, kind, style, flow }) => {
+    const dashed = style === 'dashed' || flow ? ` stroke-dasharray="${style === 'dashed' ? '6 4' : '2 7'}"` : ''
+    return `<path${flow ? ' class="edge-flow"' : ''} d="${path}" fill="none" stroke="${escapeXml(edge)}" stroke-width="1.5"${dashed} marker-end="url(#arrow-${kind})"/>`
+  }).join('')
   const leaders = connections.map(({ badge, labelX, labelY, edge }) => badge && badge.y + badge.height / 2 !== labelY
     ? `<line class="edge-badge-leader" x1="${labelX}" y1="${labelY}" x2="${labelX}" y2="${badge.y + badge.height / 2}" stroke="${escapeXml(edge)}" stroke-width="1" stroke-dasharray="2 2"/>`
     : '').join('')
@@ -214,7 +219,7 @@ export function makeTopologySvg(nodes: ExportNode[], edges: ExportEdge[], palett
   }).join('')
   const background = options.transparent ? '' : `<rect x="${originX}" y="${originY}" width="${width}" height="${height}" fill="${escapeXml(palette.canvas)}"/>`
   const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="${originX} ${originY} ${width} ${height}" font-family="system-ui, sans-serif">
-<title>StackAtlas</title><defs><clipPath id="node-text"><rect x="10" width="173" height="80"/></clipPath>${markers}</defs>
+<title>StackAtlas</title><defs><clipPath id="node-text"><rect x="10" width="173" height="80"/></clipPath>${markers}${flowStyle}</defs>
 ${background}${connectionPaths}${leaders}${cards}${edgeLabels}</svg>`
   return { svg, width, height }
 }

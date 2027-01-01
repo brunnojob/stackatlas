@@ -1,7 +1,7 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Background, BackgroundVariant, BaseEdge, EdgeLabelRenderer, getSmoothStepPath, Handle, MarkerType, MiniMap, Position, ReactFlow, ReactFlowProvider, useReactFlow, useStore, type Edge, type EdgeProps, type EdgeTypes, type Node, type NodeChange, type NodeProps } from '@xyflow/react'
 import { ArrowDown, ArrowRight, ArrowUpRight, ChevronDown, Copy, Crosshair, Download, GitFork, Layers3, List, Magnet, Map as MapIcon, Maximize, Minus, Network, Plus, Redo2, Search, Undo2, X } from 'lucide-react'
-import { edgeLabel, getStatus, kindLabels, nodeStatusLabels, resourceKinds, type Project, type Resource, type ResourceKind, type Status } from './model'
+import { edgeLabel, edgeStyle, getStatus, kindLabels, nodeStatusLabels, resourceKinds, type EdgeStyle, type Project, type Resource, type ResourceKind, type Status } from './model'
 import { Badge, EmptyState, KindIcon, kindIcons } from './ui'
 import { EndpointHealth } from './EndpointHealth'
 import { displayChoice, type Message, type Translator } from './i18n'
@@ -132,7 +132,7 @@ function ConnectionLabelEdge({ id, label, data, sourceX, sourceY, sourcePosition
 
 const edgeTypes: EdgeTypes = { connectionLabel: ConnectionLabelEdge }
 
-type DiagramEdge = Edge & { label?: string }
+type DiagramEdge = Edge & { label?: string; edgeStyle?: EdgeStyle; flow?: boolean }
 
 function buildTopology(resources: Resource[], today: string, t: Translator) {
   const edges: DiagramEdge[] = []
@@ -141,12 +141,17 @@ function buildTopology(resources: Resource[], today: string, t: Translator) {
 
   function connect(resource: Resource, target: string) {
     const color = `var(--${resource.kind}-edge)`
+    const appearance = edgeStyle(resource, target)
+    const dash = appearance.style === 'dashed' ? '6 4' : appearance.flow ? '2 7' : undefined
     incoming.add(target)
     outgoing.add(resource.id)
     edges.push({
       label: edgeLabel(resource, target),
       id: `${resource.id}:${target}`, source: resource.id, target, type: 'smoothstep',
-      style: { stroke: color, strokeWidth: 1.5 },
+      ...(appearance.flow ? { className: 'edge-flow' } : {}),
+      edgeStyle: appearance.style,
+      flow: appearance.flow,
+      style: { stroke: color, strokeWidth: 1.5, ...(dash ? { strokeDasharray: dash } : {}) },
       markerEnd: { type: MarkerType.ArrowClosed, color, width: 12, height: 12 },
     })
   }
@@ -430,10 +435,16 @@ export function Topology({ resources, today, mode, setMode, inspect, create, dup
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [mode, dependencyMode, dragging, duplicateDisabled, duplicateResource, anchor, selectedNodes])
+  function exportEdges() {
+    return edges.map(({ source, target, label, edgeStyle, flow }) => ({
+      source, target, label, ...(edgeStyle ? { style: edgeStyle } : {}), ...(flow ? { flow: true } : {}),
+    }))
+  }
+
   async function copyDiagram(format: 'mermaid' | 'readme') {
     setExportError(null)
     setExportNotice(null)
-    const diagram = makeTopologyMermaid(nodes.map(({ id, data: { resource } }) => ({ id, kind: resource.kind, name: resource.name })), format === 'readme' ? edges.map(({ source, target }) => ({ source, target })) : edges, mermaidDirection)
+    const diagram = makeTopologyMermaid(nodes.map(({ id, data: { resource } }) => ({ id, kind: resource.kind, name: resource.name })), format === 'readme' ? edges.map(({ source, target }) => ({ source, target })) : exportEdges(), mermaidDirection)
     if (!diagram) return
     try {
       await navigator.clipboard.writeText(format === 'readme' ? formatReadmeSnippet(nodes.map(({ data }) => data.resource), diagram, t) : diagram)
@@ -452,7 +463,7 @@ export function Topology({ resources, today, mode, setMode, inspect, create, dup
       const graph = makeTopologySvg(selectedNodes.map(({ id, position, data: { resource, status } }) => ({
         id, ...position, kind: resource.kind, name: resource.name, subtitle: resourceSubtitle(resource, t, money), status: t(status),
         ...(resource.nodeStatus ? { nodeStatus: resource.nodeStatus } : {}),
-      })), edges, palette, { padding: exportPadding, transparent: format !== 'html' && transparent })
+      })), exportEdges(), palette, { padding: exportPadding, transparent: format !== 'html' && transparent })
       if (!graph) return
       if (exportMenu.current) exportMenu.current.open = false
       if (format === 'html') {

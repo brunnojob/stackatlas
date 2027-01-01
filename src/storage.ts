@@ -1,5 +1,5 @@
 import Dexie, { type Table } from 'dexie'
-import { budgetCapSchema, currencySchema, defaultCurrency, exportSchema, isRenewal, pruneEdgeLabels, stripEmptyEndpoint, type Currency, type Database, type Domain, type Project, type Resource, type Service } from './model'
+import { budgetCapSchema, currencySchema, defaultCurrency, exportSchema, isRenewal, pruneEdgeLabels, pruneEdgeStyles, stripEmptyEndpoint, type Currency, type Database, type Domain, type Project, type Resource, type Service } from './model'
 import type { Backup } from './backupDiff'
 import { copyProjectStack } from './projectCopy'
 import { cloneResource } from './duplicateResource'
@@ -165,7 +165,7 @@ export function saveResource(resource: Resource, original: Resource | null, edit
     }
     const resources = workspace?.resources ?? []
     const index = resources.findIndex(({ id }) => id === resource.id)
-    const saved = pruneEdgeLabels(resource.kind === 'project' ? { ...resource, updatedAt: new Date().toISOString() } : resource)
+    const saved = pruneEdgeStyles(pruneEdgeLabels(resource.kind === 'project' ? { ...resource, updatedAt: new Date().toISOString() } : resource))
     if (original) {
       if (JSON.stringify(resources[index]) !== JSON.stringify(original)) throw new Error(staleResource)
       resources[index] = saved
@@ -265,7 +265,7 @@ export function deleteResource(id: string) {
         case 'subscription': return resource
       }
     })
-    await db.workspace.put({ ...workspace, resources: resources.map(pruneEdgeLabels).map(stripEmptyEndpoint) })
+    await db.workspace.put({ ...workspace, resources: resources.map(pruneEdgeLabels).map(pruneEdgeStyles).map(stripEmptyEndpoint) })
   }))
 }
 

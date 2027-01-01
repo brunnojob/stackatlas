@@ -36,8 +36,15 @@ const edgeLabelsSchema = z.array(z.strictObject({
   targetId: idSchema,
   label: z.string().trim().min(1).max(edgeLabelLimit).regex(/^[^\u0000-\u001f\u007f]+$/),
 })).optional()
+export const edgeStyles = ['solid', 'dashed'] as const
+export type EdgeStyle = (typeof edgeStyles)[number]
+const edgeStylesSchema = z.array(z.strictObject({
+  targetId: idSchema,
+  style: z.enum(edgeStyles),
+  flow: z.boolean().optional(),
+})).optional()
 const nodeStatusSchema = z.enum(nodeStatuses).optional()
-const commonFields = { id: idSchema, name: nameSchema, notes: notesSchema, edgeLabels: edgeLabelsSchema, nodeStatus: nodeStatusSchema }
+const commonFields = { id: idSchema, name: nameSchema, notes: notesSchema, edgeLabels: edgeLabelsSchema, edgeStyles: edgeStylesSchema, nodeStatus: nodeStatusSchema }
 const linkIds = z.array(idSchema)
 const repositorySchema = z.string().trim().max(500).refine((value) => {
   if (!value) return true
@@ -183,6 +190,23 @@ export function pruneEdgeLabels(resource: Resource): Resource {
   return result
 }
 
+export function edgeStyle(resource: Resource, targetId: string): { style: EdgeStyle; flow: boolean } {
+  const edge = resource.edgeStyles?.find((item) => item.targetId === targetId)
+  return { style: edge?.style ?? 'solid', flow: edge?.flow ?? false }
+}
+
+export function pruneEdgeStyles(resource: Resource): Resource {
+  if (!resource.edgeStyles) return resource
+  const targets = new Set(outgoingTargets(resource))
+  const edgeStyles = resource.edgeStyles.flatMap(({ targetId, style, flow }) => {
+    if (!targets.has(targetId) || (style === 'solid' && !flow)) return []
+    return [flow ? { targetId, style, flow: true } : { targetId, style }]
+  })
+  const result: Resource = { ...resource, edgeStyles }
+  if (!edgeStyles.length) delete result.edgeStyles
+  return result
+}
+
 export const exportSchema = z.strictObject({
   // The producer name can change independently of the backup structure.
   format: z.string().regex(/^[a-z0-9-]{1,64}$/),
@@ -201,6 +225,10 @@ export const exportSchema = z.strictObject({
     const labeled = resource.edgeLabels?.map(({ targetId }) => targetId) ?? []
     if (new Set(labeled).size !== labeled.length || labeled.some((id) => !targets.has(id))) {
       context.addIssue({ code: 'custom', path: ['resources', index, 'edgeLabels'], message: 'Edge labels must reference distinct outgoing links.' })
+    }
+    const styled = resource.edgeStyles?.map(({ targetId }) => targetId) ?? []
+    if (new Set(styled).size !== styled.length || styled.some((id) => !targets.has(id))) {
+      context.addIssue({ code: 'custom', path: ['resources', index, 'edgeStyles'], message: 'Edge styles must reference distinct outgoing links.' })
     }
     const checkLinks = (ids: string[], kind: ResourceKind, field: string) => {
       if (new Set(ids).size !== ids.length || ids.some((id) => byId.get(id)?.kind !== kind)) {

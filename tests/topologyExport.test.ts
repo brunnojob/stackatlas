@@ -159,6 +159,22 @@ test('Mermaid includes optional edge labels without breaking the pipe delimiter'
   assert.match(makeTopologyMermaid(nodes, [{ source: 'app', target: 'db' }])!, /n0 --> n1/)
 })
 
+test('SVG export marks dashed and flowing edges while default edges stay solid', () => {
+  const nodes = [node('a', 0, 0), node('b', 240, 0)]
+  const result = makeTopologySvg(nodes, [
+    { source: 'a', target: 'b', style: 'dashed' },
+    { source: 'a', target: 'b', style: 'solid', flow: true },
+  ], palette)
+  assert.ok(result)
+  assert.equal((result.svg.match(/stroke-dasharray="6 4"/g) ?? []).length, 1)
+  assert.match(result.svg, /class="edge-flow"[^>]*stroke-dasharray="2 7"/)
+  assert.match(result.svg, /prefers-reduced-motion:reduce/)
+  const plain = makeTopologySvg(nodes, [{ source: 'a', target: 'b' }], palette)
+  assert.ok(plain)
+  assert.ok(!plain.svg.includes('edge-flow'))
+  assert.ok(!plain.svg.includes('stroke-dasharray'))
+})
+
 test('SVG export shows a safe edge label so PNG snapshots inherit it', () => {
   const result = makeTopologySvg([node('a', 0, 0), node('b', 240, 0)], [
     { source: 'a', target: 'b', label: 'HTTP & <tag>' },

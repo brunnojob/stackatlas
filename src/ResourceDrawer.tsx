@@ -4,7 +4,7 @@ import { exportReminder } from './files'
 import { displayChoice, displayError } from './i18n'
 import { hasSensitiveUrlName, inferNodeFromUrl, type InferredNode } from './inferNodeFromUrl'
 import { usePreferences } from './preferences'
-import { contextLimit, cycles, databaseStatuses, edgeLabel, edgeLabelLimit, outgoingTargets, pruneEdgeLabels, engines, environments, getStatus, isRenewal, kindLabels, makeResource, nodeStatuses, nodeStatusLabels, projectLinks, projectStatuses, resourceKinds, resourceSchema, serviceTypes, type Currency, type NodeStatus, type Project, type Resource, type ResourceKind } from './model'
+import { contextLimit, cycles, databaseStatuses, edgeLabel, edgeLabelLimit, edgeStyle, outgoingTargets, pruneEdgeLabels, pruneEdgeStyles, engines, environments, getStatus, isRenewal, kindLabels, makeResource, nodeStatuses, nodeStatusLabels, projectLinks, projectStatuses, resourceKinds, resourceSchema, serviceTypes, type Currency, type EdgeStyle, type NodeStatus, type Project, type Resource, type ResourceKind } from './model'
 import { Badge, CloseButton, Field, KindIcon, Modal, kindIcons } from './ui'
 import { demoText } from './demo'
 import { LastTouched } from './ProjectContext'
@@ -178,6 +178,15 @@ export function ResourceDrawer({ resource, existing, resources, today, now, clos
     setDraft({ ...draft, edgeLabels })
   }
 
+  function editEdgeStyle(targetId: string, update: { style?: EdgeStyle; flow?: boolean }) {
+    const next = { ...edgeStyle(draft, targetId), ...update }
+    const edgeStyles = (draft.edgeStyles ?? []).filter((edge) => edge.targetId !== targetId)
+    if (next.style !== 'solid' || next.flow) {
+      edgeStyles.push({ targetId, style: next.style, ...(next.flow ? { flow: true } : {}) })
+    }
+    setDraft({ ...draft, edgeStyles })
+  }
+
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     if (working) return
@@ -185,7 +194,7 @@ export function ResourceDrawer({ resource, existing, resources, today, now, clos
       setError(t('Remove credentials, query parameters and fragments from the resource name before saving.'))
       return
     }
-    const cleaned = pruneEdgeLabels(draft)
+    const cleaned = pruneEdgeStyles(pruneEdgeLabels(draft))
     const result = resourceSchema.safeParse(cleaned.kind === 'domain' ? { ...cleaned, name: cleaned.name.trim().toLowerCase() } : cleaned)
     if (!result.success) {
       const issue = result.error.issues[0]
@@ -197,7 +206,7 @@ export function ResourceDrawer({ resource, existing, resources, today, now, clos
         nextSteps: 'Next step', pauseReason: 'Pause reason', databaseIds: 'Linked databases', serviceIds: 'Linked services', subscriptionIds: 'Linked subscriptions',
         engine: 'Engine', environment: 'Environment', provider: 'Provider', cycle: 'Billing cycle',
         amount: 'Amount ({currency})', billsOn: 'Next billing date', notes: 'Notes', serviceType: 'Service type',
-        url: 'Endpoint URL', edgeLabels: 'Connection labels', nodeStatus: 'Node status',
+        url: 'Endpoint URL', edgeLabels: 'Connection labels', edgeStyles: 'Connection styles', nodeStatus: 'Node status',
       } as const
       const field = labels[String(issue.path[0]) as keyof typeof labels] ?? 'Resource'
       setError(t('Invalid value at {field}. {detail}', {
@@ -319,10 +328,22 @@ export function ResourceDrawer({ resource, existing, resources, today, now, clos
               <Field label={t('Next billing date')}><input required type="date" value={draft.billsOn} onChange={(event) => setDraft({ ...draft, billsOn: event.target.value })} /></Field>
             </>}
             {labeledTargets.length > 0 && <fieldset className="link-field">
-              <legend>{t('Connection labels')}</legend>
-              {labeledTargets.map((target) => <Field key={target.id} label={t('Label for {name}', { name: target.name })}>
-                <input maxLength={edgeLabelLimit} value={edgeLabel(draft, target.id) ?? ''} placeholder="HTTP, gRPC, TCP, SQL" onChange={(event) => editEdgeLabel(target.id, event.target.value)} />
-              </Field>)}
+              <legend>{t('Connections')}</legend>
+              {labeledTargets.map((target) => {
+                const appearance = edgeStyle(draft, target.id)
+                return <div key={target.id} className="connection-fields">
+                  <Field label={t('Label for {name}', { name: target.name })}>
+                    <input maxLength={edgeLabelLimit} value={edgeLabel(draft, target.id) ?? ''} placeholder="HTTP, gRPC, TCP, SQL" onChange={(event) => editEdgeLabel(target.id, event.target.value)} />
+                  </Field>
+                  <Field label={t('Style for {name}', { name: target.name })}>
+                    <select value={appearance.style} onChange={(event) => editEdgeStyle(target.id, { style: event.target.value as EdgeStyle })}>
+                      <option value="solid">{t('Solid (sync)')}</option>
+                      <option value="dashed">{t('Dashed (async / planned)')}</option>
+                    </select>
+                  </Field>
+                  <label className="checkbox-row"><input type="checkbox" checked={appearance.flow} onChange={(event) => editEdgeStyle(target.id, { flow: event.target.checked })} />{t('Flow indicator')}</label>
+                </div>
+              })}
             </fieldset>}
             <Field label={t('Node status')}>
               <select
