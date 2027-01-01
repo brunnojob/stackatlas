@@ -47,6 +47,41 @@ test('duplicating a project remaps its connection label to the copied target', (
   assert.doesNotThrow(() => exportSchema.parse(backupPayload(copy.resources, 'USD')))
 })
 
+test('duplicating a project drops labels and links to resources outside the copied stack', () => {
+  const source = {
+    ...makeResource('project', today), id: 'source', name: 'Source',
+    databaseIds: ['db-a'], serviceIds: ['svc-a'],
+  } as Project
+  const databaseA = {
+    ...makeResource('database', today), id: 'db-a', name: 'Database A',
+    linkedIds: ['db-b', 'svc-a'],
+    edgeLabels: [{ targetId: 'db-b', label: 'external' }, { targetId: 'svc-a', label: 'internal' }],
+  } as Resource
+  const serviceA = { ...makeResource('service', today), id: 'svc-a', name: 'Service A' } as Resource
+  const databaseB = { ...makeResource('database', today), id: 'db-b', name: 'Database B' } as Resource
+  const other = { ...makeResource('project', today), id: 'other', name: 'Other', databaseIds: ['db-b'] } as Project
+  const resources = [source, databaseA, serviceA, databaseB, other]
+  assert.ok(exportSchema.safeParse(backupPayload(resources, 'USD')).success)
+
+  const copy = copyProjectStack(source, resources, ' Copy')
+  const copiedDatabase = copy.resources.find(({ id }) => id === copy.project.databaseIds[0])
+  const copiedService = copy.resources.find(({ id }) => id === copy.project.serviceIds?.[0])
+  assert.ok(copiedDatabase && copiedService)
+  assert.deepEqual(copiedDatabase.linkedIds, [copiedService.id])
+  assert.deepEqual(copiedDatabase.edgeLabels, [{ targetId: copiedService.id, label: 'internal' }])
+  assert.ok(exportSchema.safeParse(backupPayload(copy.resources, 'USD')).success)
+
+  const externalOnly = { ...databaseA, linkedIds: ['db-b'], edgeLabels: [{ targetId: 'db-b', label: 'external' }] }
+  const externalResources = [source, externalOnly, serviceA, databaseB, other]
+  assert.ok(exportSchema.safeParse(backupPayload(externalResources, 'USD')).success)
+  const externalCopy = copyProjectStack(source, externalResources, ' Copy')
+  const copiedExternalDatabase = externalCopy.resources.find(({ id }) => id === externalCopy.project.databaseIds[0])
+  assert.ok(copiedExternalDatabase && copiedExternalDatabase.kind === 'database')
+  assert.equal(copiedExternalDatabase.linkedIds, undefined)
+  assert.equal(copiedExternalDatabase.edgeLabels, undefined)
+  assert.ok(exportSchema.safeParse(backupPayload(externalCopy.resources, 'USD')).success)
+})
+
 test('workspace action validates labeled backups as well as old backups', async (t) => {
   const directory = await mkdtemp(join(tmpdir(), 'stackatlas-edge-'))
   t.after(() => rm(directory, { recursive: true, force: true }))

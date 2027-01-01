@@ -833,6 +833,7 @@ function kubernetesIngressBackends(spec: Record<string, unknown>): { backends: s
     }
   }
   addBackend(ownValue(spec, 'defaultBackend'))
+  addBackend(ownValue(spec, 'backend'))
   for (const rawRule of arrayValue(ownValue(spec, 'rules'))) {
     const rule = object(rawRule)
     const http = rule ? object(ownValue(rule, 'http')) : undefined
@@ -946,8 +947,12 @@ export async function parseKubernetesManifest(text: string): Promise<NodeSpec[]>
 
   const serviceNames = new Set<string>()
   const databaseNames = new Set<string>()
+  const workloadsByName = new Map<string, Workload>()
   for (const entry of entries) {
-    if (entry.type === 'workload') (entry.nodeKind === 'database' ? databaseNames : serviceNames).add(entry.name)
+    if (entry.type === 'workload') {
+      (entry.nodeKind === 'database' ? databaseNames : serviceNames).add(entry.name)
+      if (!workloadsByName.has(entry.name)) workloadsByName.set(entry.name, entry)
+    }
     if (entry.type === 'service') serviceNames.add(entry.name)
   }
   const store = draftStore()
@@ -964,7 +969,10 @@ export async function parseKubernetesManifest(text: string): Promise<NodeSpec[]>
       addUnique(node.runtimeTags, [entry.role], imageHintLimit)
       workloadKeys.push({ entry, key })
     } else if (entry.type === 'service') {
-      const { key, node } = store.ensure('service', entry.name, { serviceType: 'API' })
+      const workload = workloadsByName.get(entry.name)
+      const { key, node } = workload
+        ? store.ensure(workload.nodeKind, entry.name, { serviceType: workload.serviceType, engine: workload.engine })
+        : store.ensure('service', entry.name, { serviceType: 'API' })
       addUnique(node.ports, entry.ports, portLimit)
       addUnique(node.runtimeTags, ['Service'], imageHintLimit)
       serviceKeys.push({ entry, key })
@@ -995,8 +1003,11 @@ export async function parseKubernetesManifest(text: string): Promise<NodeSpec[]>
   }
   for (const { entry, key } of ingressKeys) {
     for (const backend of entry.backends) {
-      const target = `service:${backend}`
-      if (store.nodes.has(target)) store.link(key, target, 'routes')
+      const workload = workloadsByName.get(backend)
+      const target = workload
+        ? `${workload.nodeKind}:${backend}`
+        : store.nodes.has(`service:${backend}`) ? `service:${backend}` : undefined
+      if (target && store.nodes.has(target)) store.link(key, target, 'routes')
     }
   }
   for (const { entry, key } of workloadKeys) {
@@ -1009,7 +1020,11 @@ export async function parseKubernetesManifest(text: string): Promise<NodeSpec[]>
 }
 
 function helmEnabled(value: unknown): boolean {
-  return value !== false && value !== 'false'
+  return value != null && value !== false && value !== 'false'
+}
+
+function helmBlockEnabled(block: Record<string, unknown>): boolean {
+  return !Object.hasOwn(block, 'enabled') || helmEnabled(ownValue(block, 'enabled'))
 }
 
 function helmNested(block: Record<string, unknown>, key: string): Record<string, unknown> | undefined {
@@ -1143,7 +1158,7 @@ export async function parseHelmValues(text: string): Promise<NodeSpec[]> {
     const details = image ? imageDetails(image) : {}
     const containerPorts = helmContainerPorts(block)
     const serviceBlock = helmNested(block, 'service')
-    const serviceEnabled = Boolean(serviceBlock && helmEnabled(ownValue(serviceBlock, 'enabled')))
+    const serviceEnabled = Boolean(serviceBlock && helmBlockEnabled(serviceBlock))
     const servicePorts = serviceBlock && serviceEnabled ? helmServicePorts(serviceBlock) : []
     const hasBase = Boolean(image || containerPorts.length || serviceEnabled)
     const baseKey = `${kind.kind}:${base}`
@@ -1156,7 +1171,7 @@ export async function parseHelmValues(text: string): Promise<NodeSpec[]> {
     }
 
     const ingress = helmNested(block, 'ingress')
-    if (ingress && helmEnabled(ownValue(ingress, 'enabled')) && helmIngressClue(ingress)) {
+    if (ingress && helmBlockEnabled(ingress) && helmIngressClue(ingress)) {
       const ingressName = suffixedNodeName(base, 'ingress', usedServiceNames)
       const { key, node } = store.ensure('service', ingressName, { serviceType: 'API' })
       addUnique(node.runtimeTags, ['Ingress'], imageHintLimit)
@@ -1164,7 +1179,7 @@ export async function parseHelmValues(text: string): Promise<NodeSpec[]> {
     }
 
     const persistence = helmNested(block, 'persistence')
-    if (persistence && helmEnabled(ownValue(persistence, 'enabled'))) {
+    if (persistence && helmBlockEnabled(persistence)) {
       const existingClaim = name(stringValue(ownValue(persistence, 'existingClaim')), helmNamePattern)
       const pvcName = existingClaim ?? suffixedNodeName(base, 'pvc', usedDatabaseNames)
       const { key, node } = store.ensure('database', pvcName, { engine: 'Other' })

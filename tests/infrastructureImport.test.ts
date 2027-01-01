@@ -951,3 +951,86 @@ test('import node links become typed resource links and drop invalid targets', (
     resources: [project, gateway, api].map((resource) => resource.id === gateway.id ? { ...resource, linkedIds: [api.id, gateway.id] } : resource),
   }).success, false)
 })
+
+test('Kubernetes Ingress reads legacy spec.backend service name and port', async () => {
+  const nodes = await parseKubernetesManifest(`
+apiVersion: v1
+kind: Service
+metadata: { name: web }
+spec:
+  ports:
+    - { port: 8080 }
+---
+apiVersion: extensions/v1beta1
+kind: Ingress
+metadata: { name: old }
+spec:
+  backend:
+    serviceName: web
+    servicePort: 8080
+`)
+  assert.deepEqual(nodes, [
+    { kind: 'service', name: 'web', serviceType: 'API', ports: ['8080'], runtimeTags: ['Service'] },
+    {
+      kind: 'service', name: 'old', serviceType: 'API', ports: ['8080'], runtimeTags: ['Ingress'],
+      links: [{ kind: 'service', name: 'web', label: 'routes' }],
+    },
+  ])
+})
+
+test('Kubernetes same-named Service merges into a database workload node', async () => {
+  const nodes = await parseKubernetesManifest(`
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: db }
+spec:
+  template:
+    metadata: { labels: { app: db } }
+    spec:
+      containers:
+        - name: db
+          image: postgres:16
+          ports: [{ containerPort: 5432 }]
+---
+apiVersion: v1
+kind: Service
+metadata: { name: db }
+spec:
+  selector: { app: db }
+  ports: [{ port: 5432, targetPort: 5432 }]
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata: { name: db-ingress }
+spec:
+  rules:
+    - http:
+        paths:
+          - backend:
+              service:
+                name: db
+                port: { number: 5432 }
+`)
+  assert.deepEqual(nodes, [
+    {
+      kind: 'database', name: 'db', engine: 'PostgreSQL',
+      ports: ['5432'], images: ['postgres'], runtimeTags: ['Deployment', 'Service'],
+    },
+    {
+      kind: 'service', name: 'db-ingress', serviceType: 'API', ports: ['5432'], runtimeTags: ['Ingress'],
+      links: [{ kind: 'database', name: 'db', label: 'routes' }],
+    },
+  ])
+})
+
+test('Helm values treat explicit null enabled flags as disabled', async () => {
+  const nodes = await parseHelmValues(`
+image: { repository: postgres }
+service: { enabled: null, port: 5432 }
+ingress: { enabled: null, hosts: [{ host: shop.example.com }] }
+persistence: { enabled: null }
+`)
+  assert.deepEqual(nodes, [
+    { kind: 'database', name: 'postgres', engine: 'PostgreSQL', images: ['postgres'], runtimeTags: ['Workload'] },
+  ])
+})

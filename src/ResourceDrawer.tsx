@@ -4,7 +4,8 @@ import { exportReminder } from './files'
 import { displayChoice, displayError } from './i18n'
 import { hasSensitiveUrlName, inferNodeFromUrl, type InferredNode } from './inferNodeFromUrl'
 import { usePreferences } from './preferences'
-import { contextLimit, cycles, databaseStatuses, edgeLabel, edgeLabelLimit, outgoingTargets, pruneEdgeLabels, engines, environments, getStatus, isRenewal, kindLabels, makeResource, nodeStatuses, nodeStatusLabels, projectLinks, projectStatuses, resourceKinds, resourceSchema, serviceTypes, type Currency, type NodeStatus, type Project, type Resource, type ResourceKind } from './model'
+import { contextLimit, cycles, databaseStatuses, edgeLabel, edgeLabelLimit, outgoingTargets, pruneEdgeLabels, engines, environments, getStatus, isRenewal, kindLabels, nodeStatuses, nodeStatusLabels, projectLinks, projectStatuses, resourceKinds, resourceSchema, serviceTypes, type Currency, type NodeStatus, type Project, type Resource, type ResourceKind } from './model'
+import { hasKindSpecificData, switchResourceKind } from './kindSwitch'
 import { Badge, CloseButton, Field, KindIcon, Modal, kindIcons } from './ui'
 import { demoText } from './demo'
 import { LastTouched } from './ProjectContext'
@@ -78,45 +79,8 @@ export function ResourceDrawer({ resource, existing, resources, today, now, clos
   const closeIfIdle = () => { if (!working) close() }
   const inferred = !existing ? inferNodeFromUrl(draft.name) : null
 
-  function switchKind(nextKind: ResourceKind, current: Resource): Resource {
-    if (current.kind === nextKind) return current
-    const fresh = makeResource(nextKind, today)
-    const base = { ...fresh, id: current.id, name: current.name, notes: current.notes, ...(current.nodeStatus ? { nodeStatus: current.nodeStatus } : {}) }
-    if ('subscriptionIds' in current && 'subscriptionIds' in base) {
-      base.subscriptionIds = current.subscriptionIds
-    }
-    if ('environment' in current && 'environment' in base) {
-      base.environment = current.environment
-    }
-    return base
-  }
-
-  function hasEnteredKindSpecificData(current: Resource, targetKind: ResourceKind): boolean {
-    if (current.kind === targetKind) return false
-    const preservesSubscriptions = targetKind === 'project' || targetKind === 'database' || targetKind === 'service'
-    switch (current.kind) {
-      case 'project':
-        return Boolean(
-          current.nextSteps.trim()
-          || current.pauseReason?.trim()
-          || current.stack.trim()
-          || current.repository.trim()
-          || current.databaseIds.length
-          || current.serviceIds?.length
-          || (current.subscriptionIds.length && !preservesSubscriptions),
-        )
-      case 'domain':
-        return Boolean(current.registrar?.trim() || current.nameservers?.length || current.sslExpiresOn || current.annualCost > 0 || current.projectId !== null)
-      case 'database':
-      case 'service':
-        return Boolean(current.subscriptionIds.length && !preservesSubscriptions)
-      case 'subscription':
-        return Boolean(current.provider.trim() || current.amount > 0)
-    }
-  }
-
   function applyInferred(match: InferredNode, current: Resource): Resource {
-    const base = switchKind(match.resourceKind, { ...current, name: match.normalizedName })
+    const base = switchResourceKind({ ...current, name: match.normalizedName }, match.resourceKind, today)
     switch (base.kind) {
       case 'database':
         return { ...base, engine: match.engine ?? base.engine, environment: match.environment ?? base.environment }
@@ -138,11 +102,11 @@ export function ResourceDrawer({ resource, existing, resources, today, now, clos
 
   function handleCategoryChange(nextKind: ResourceKind) {
     setConfirmApply(false)
-    setDraft((current) => switchKind(nextKind, current))
+    setDraft((current) => switchResourceKind(current, nextKind, today))
   }
 
   function handleApplySuggestion(match: InferredNode) {
-    if (hasEnteredKindSpecificData(draft, match.resourceKind) && !confirmApply) {
+    if (hasKindSpecificData(draft, match.resourceKind) && !confirmApply) {
       setConfirmApply(true)
       return
     }
