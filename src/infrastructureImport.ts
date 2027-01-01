@@ -311,6 +311,7 @@ export function parsePyprojectToml(text: string, includeDev = false): Detected {
   let projectName: string | undefined
   const dependencies = new Set<string>()
   const scriptTags = new Set<string>()
+  const arrayPattern = /\[\s*(?:\0\d+\0\s*(?:,\s*\0\d+\0\s*)*(?:,\s*)?)?\][ \t]*\r?$/my
   const sections = masked.split(/^[ \t]*(?=\[)/m)
   for (const section of sections) {
     const header = /^\[([^\]\n]+)\][ \t]*\r?$/m.exec(section)
@@ -329,14 +330,17 @@ export function parsePyprojectToml(text: string, includeDev = false): Detected {
       const label = /^[ \t]*name[ \t]*=[ \t]*\0(\d+)\0[ \t]*\r?$/m.exec(body)
       if (label) projectName = name(strings[Number(label[1])], /^[a-zA-Z0-9][a-zA-Z0-9._-]*$/)
     }
-    const key = runtime ? 'dependencies' : 'dev'
-    const assignment = new RegExp(`^[ \\t]*${key}[ \\t]*=[ \\t]*`, 'm').exec(body)
-    if (!assignment) continue
-    const array = /^\[\s*(?:\0\d+\0\s*(?:,\s*\0\d+\0\s*)*,?\s*)?\][ \t]*\r?$/m.exec(body.slice(assignment.index + assignment[0].length))
-    if (!array || array.index !== 0) throw new InfrastructureImportError('format')
-    for (const [, index] of array[0].matchAll(/\0(\d+)\0/g)) {
-      const dep = /^\s*([a-z\d][a-z\d._-]*)\s*(?=$|[\[<>=!~;@ (])/i.exec(strings[Number(index)])?.[1].toLowerCase()
-      if (dep && (pythonPackages.has(dep) || (includeDev && pythonTools.has(dep)))) dependencies.add(dep)
+    const assignments = runtime ? /^[ \t]*dependencies[ \t]*=[ \t]*/gm : /^[ \t]*(?:dev|test|lint)[ \t]*=[ \t]*/gm
+    while (assignments.exec(body)) {
+      arrayPattern.lastIndex = assignments.lastIndex
+      const array = arrayPattern.exec(body)
+      if (!array) throw new InfrastructureImportError('format')
+      for (const [, index] of array[0].matchAll(/\0(\d+)\0/g)) {
+        const dep = /^\s*([a-z\d][a-z\d._-]*)\s*(?=$|[\[<>=!~;@ (])/i.exec(strings[Number(index)])?.[1].toLowerCase()
+        if (dep && (pythonPackages.has(dep) || (includeDev && pythonTools.has(dep)))) dependencies.add(dep)
+      }
+      if (runtime) break
+      assignments.lastIndex = arrayPattern.lastIndex
     }
   }
   if (!project) throw new InfrastructureImportError('format')

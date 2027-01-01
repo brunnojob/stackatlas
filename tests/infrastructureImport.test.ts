@@ -597,3 +597,137 @@ test('Python runtime tags accept common drivers without retaining direct URLs or
   assert.deepEqual(result.nodes[0].runtimeTags, ['psycopg2-binary', 'djangorestframework'])
   assert.equal(JSON.stringify(result).includes('private'), false)
 })
+
+test('PEP 621 dev import reads test, lint and dev extras in source order with file and paste parity', async () => {
+  const marker = 'SYNTHETIC_DEV_URL_MARKER'
+  const text = [
+    '[project]',
+    'name = "billing-api"',
+    'dependencies = ["fastapi>=0.115", "redis"]',
+    '[project.scripts]',
+    'start = "app:main"',
+    'dev = "app:dev"',
+    '[project.optional-dependencies]',
+    'lint = [ # linter group',
+    `  "Ruff @ https://example.org/${marker}/ruff-0.8.whl",`,
+    '  "redis>=5",',
+    ']',
+    'test = [',
+    '  "pytest>=8", # runner',
+    '  "django>=5",',
+    '  "ruff",',
+    ']',
+    `dev = ["mypy @ https://example.org/${marker}/mypy.whl#sha256=deadbeef", "fastapi", "celery",]`,
+  ].join('\n')
+  const crlf = text.replaceAll('\n', '\r\n')
+
+  const off = parsePyprojectToml(text)
+  assert.deepEqual(off, {
+    stack: 'Python',
+    projectName: 'billing-api',
+    nodes: [{ kind: 'service', name: 'Python service', serviceType: 'API', runtimeTags: ['fastapi', 'redis', 'script:start'] }],
+  })
+  assert.deepEqual(parsePyprojectToml(crlf), off)
+  assert.deepEqual(await readInfrastructureFile(new File([crlf], 'pyproject.toml')), off)
+  assert.deepEqual(await parsePastedInfrastructure(crlf), off)
+
+  const expectedDev = {
+    stack: 'Python',
+    projectName: 'billing-api',
+    nodes: [{
+      kind: 'service', name: 'Python service', serviceType: 'API',
+      runtimeTags: ['fastapi', 'redis', 'ruff', 'pytest', 'django', 'mypy', 'celery', 'script:start', 'script:dev'],
+    }],
+  }
+  const on = parsePyprojectToml(text, true)
+  assert.deepEqual(on, expectedDev)
+  assert.deepEqual(parsePyprojectToml(crlf, true), expectedDev)
+  assert.deepEqual(await readInfrastructureFile(new File([crlf], 'pyproject.toml'), true), expectedDev)
+  assert.deepEqual(await parsePastedInfrastructure(crlf, true), expectedDev)
+
+  const resources = makeInfrastructureResources(on.nodes, on.projectName!, on.stack, 'Local')
+  assert.equal(resources[1].notes, 'Runtime tags: fastapi, redis, ruff, pytest, django, mypy, celery, script:start, script:dev')
+  assert.ok(exportSchema.safeParse({ format: 'stackatlas', version: 1, exportedAt: new Date().toISOString(), resources }).success)
+  assert.doesNotMatch(JSON.stringify([off, on, resources]), /SYNTHETIC_DEV_URL_MARKER|example\.org|deadbeef|\.whl/)
+})
+
+test('PEP 621 dev import reads test and lint without dev on both file and paste', async () => {
+  const text = '[project]\ndependencies = ["fastapi"]\n[project.optional-dependencies]\ntest = ["pytest"]\nlint = ["ruff"]'
+  assert.deepEqual(parsePyprojectToml(text).nodes[0].runtimeTags, ['fastapi'])
+  const expected = ['fastapi', 'pytest', 'ruff']
+  assert.deepEqual(parsePyprojectToml(text, true).nodes[0].runtimeTags, expected)
+  assert.deepEqual((await readInfrastructureFile(new File([text], 'pyproject.toml'), true)).nodes[0].runtimeTags, expected)
+  assert.deepEqual((await parsePastedInfrastructure(text, true)).nodes[0].runtimeTags, expected)
+})
+
+test('PEP 621 dev import keeps the narrow subset and ignores other extras, tables and non-literal keys', () => {
+  const text = [
+    '[project]',
+    'dependencies = ["fastapi"]',
+    'dependencies = ["flask"]',
+    '[project.optional-dependencies]',
+    'test-tools = ["pytest"]',
+    'testing = ["django"]',
+    'linting = ["ruff"]',
+    'extra = ["celery"]',
+    '"test" = ["pytest"]',
+    "'lint' = ['ruff']",
+    '"dev" = ["mypy"]',
+    '# test = ["pytest"]',
+    '# lint = ["ruff"]',
+    '# dev = ["mypy"]',
+    'note = "test = [\'pytest\']"',
+    'docs = ["lint = [\'ruff\']"]',
+    '[project.optional-dependencies.test]',
+    'test = ["pytest"]',
+    'dev = ["mypy"]',
+    '[dependency-groups]',
+    'dev = ["pytest"]',
+    'test = ["ruff"]',
+    'lint = ["mypy"]',
+    '[tool.poetry.group.dev.dependencies]',
+    'pytest = "^8"',
+    'dev = ["mypy"]',
+  ].join('\n')
+
+  assert.deepEqual(parsePyprojectToml(text, true).nodes[0].runtimeTags, ['fastapi'])
+})
+
+test('PEP 621 opt-in extras reject malformed arrays after valid groups and stay empty when off', async () => {
+  const malformedAfterValid = [
+    '[project]',
+    'dependencies = ["fastapi"]',
+    '[project.optional-dependencies]',
+    'test = ["pytest"]',
+    'lint = "ruff"',
+  ].join('\n')
+  assert.deepEqual(parsePyprojectToml(malformedAfterValid).nodes[0].runtimeTags, ['fastapi'])
+  assert.throws(() => parsePyprojectToml(malformedAfterValid, true), { code: 'format' })
+
+  const unclosedAfterValid = [
+    '[project]',
+    'dependencies = ["fastapi"]',
+    '[project.optional-dependencies]',
+    'test = ["pytest"]',
+    'lint = ["ruff"',
+  ].join('\n')
+  assert.deepEqual(parsePyprojectToml(unclosedAfterValid).nodes[0].runtimeTags, ['fastapi'])
+  assert.throws(() => parsePyprojectToml(unclosedAfterValid, true), { code: 'format' })
+
+  const onlyExtras = [
+    '[project]',
+    'name = "extras-only"',
+    '[project.optional-dependencies]',
+    'test = ["fastapi", "pytest"]',
+    'lint = ["ruff"]',
+  ].join('\n')
+  assert.throws(() => parsePyprojectToml(onlyExtras), { code: 'empty' })
+  await assert.rejects(() => readInfrastructureFile(new File([onlyExtras], 'pyproject.toml')), { code: 'empty' })
+  await assert.rejects(() => parsePastedInfrastructure(onlyExtras), { code: 'empty' })
+  assert.deepEqual(parsePyprojectToml(onlyExtras, true), {
+    stack: 'Python',
+    projectName: 'extras-only',
+    nodes: [{ kind: 'service', name: 'Python service', serviceType: 'API', runtimeTags: ['fastapi', 'pytest', 'ruff'] }],
+  })
+  assert.throws(() => parsePyprojectToml('[project.optional-dependencies]\ntest = ["pytest"]\nlint = ["ruff"]', true), { code: 'format' })
+})
