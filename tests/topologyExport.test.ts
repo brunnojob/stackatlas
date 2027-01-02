@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { canExportPng, defaultExportPadding, exportPadding, makeTopologyDot, makeTopologyMermaid, makeTopologyPlantUml, makeTopologySvg, placeEdgeBadge, maxExportPadding, type ExportNode, type MermaidNode } from '../src/topologyExport'
+import { canExportPng, defaultExportPadding, exportPadding, makeTopologyDot, makeTopologyDrawio, makeTopologyMermaid, makeTopologyPlantUml, makeTopologySvg, placeEdgeBadge, maxExportPadding, type ExportNode, type MermaidNode } from '../src/topologyExport'
 import { autoLayout, withPositions } from '../src/layout'
 
 const palette = {
@@ -269,6 +269,59 @@ test('DOT export drops unknown and duplicate edges and duplicate nodes', () => {
 
 test('DOT export returns null for an empty graph', () => {
   assert.equal(makeTopologyDot([], []), null)
+})
+
+test('Draw.io export writes valid mxfile XML preserving labels, positions and edges', () => {
+  const xml = makeTopologyDrawio([
+    { id: 'site', x: 12.4, y: 24.6, kind: 'domain', name: 'example.com' },
+    { id: 'app', x: 260, y: 25, kind: 'project', name: 'Web App' },
+    { id: 'db', x: 520, y: 140, kind: 'database', name: 'Main DB' },
+  ], [
+    { source: 'site', target: 'app' },
+    { source: 'app', target: 'db', label: 'SQL', style: 'dashed' },
+  ])
+  assert.ok(xml)
+  assert.match(xml, /^<\?xml version="1\.0" encoding="UTF-8"\?>\n<mxfile host="StackAtlas">/)
+  assert.match(xml, /<diagram id="stackatlas-topology" name="Topology">/)
+  assert.match(xml, /<mxCell id="0" \/>/)
+  assert.match(xml, /<mxCell id="1" parent="0" \/>/)
+  assert.match(xml, /<mxCell id="n0" value="example\.com" style="rounded=1;whiteSpace=wrap;html=0;" vertex="1" parent="1">\n\s+<mxGeometry x="12" y="25" width="195" height="80" as="geometry" \/>/)
+  assert.match(xml, /<mxCell id="n1" value="Web App"[^>]*vertex="1" parent="1">\n\s+<mxGeometry x="260" y="25" width="195" height="80" as="geometry" \/>/)
+  assert.match(xml, /<mxCell id="n2" value="Main DB"[^>]*vertex="1" parent="1">\n\s+<mxGeometry x="520" y="140" width="195" height="80" as="geometry" \/>/)
+  assert.match(xml, /<mxCell id="e0" value="" style="[^"]*html=0;" edge="1" parent="1" source="n0" target="n1">/)
+  assert.match(xml, /<mxCell id="e1" value="SQL" style="[^"]*dashed=1;" edge="1" parent="1" source="n1" target="n2">/)
+  assert.match(xml, /<\/mxfile>\n$/)
+})
+
+test('Draw.io export escapes XML characters, strips invalid control chars and avoids raw ids', () => {
+  const xml = makeTopologyDrawio([
+    { id: '0', x: 0, y: 0, kind: 'project', name: 'A & <B> "quoted" \'single\'\u0000' },
+    { id: '__proto__', x: Number.NaN, y: 80, kind: 'service', name: 'Worker' },
+  ], [{ source: '0', target: '__proto__', label: 'a < b & "c"' }])
+  assert.ok(xml)
+  assert.match(xml, /id="n0" value="A &amp; &lt;B&gt; &quot;quoted&quot; &apos;single&apos;"/)
+  assert.match(xml, /id="n1" value="Worker"[^>]*>\n\s+<mxGeometry x="0" y="80"/)
+  assert.match(xml, /id="e0" value="a &lt; b &amp; &quot;c&quot;"[^>]*source="n0" target="n1"/)
+  assert.ok(!xml.includes('__proto__'))
+  assert.ok(!xml.includes('\u0000'))
+})
+
+test('Draw.io export drops unknown and duplicate edges and duplicate nodes and handles empty input', () => {
+  const xml = makeTopologyDrawio([
+    { id: 'app', x: 0, y: 0, kind: 'project', name: 'Web App' },
+    { id: 'app', x: 50, y: 50, kind: 'project', name: 'Duplicate' },
+    { id: 'db', x: 240, y: 0, kind: 'database', name: 'Main DB' },
+  ], [
+    { source: 'app', target: 'db' },
+    { source: 'app', target: 'db' },
+    { source: 'app', target: 'missing' },
+    { source: 'missing', target: 'db' },
+  ])
+  assert.ok(xml)
+  assert.equal((xml.match(/edge="1"/g) ?? []).length, 1)
+  assert.equal((xml.match(/vertex="1"/g) ?? []).length, 2)
+  assert.ok(!xml.includes('Duplicate'))
+  assert.equal(makeTopologyDrawio([], []), null)
 })
 
 test('SVG export marks dashed and flowing edges while default edges stay solid', () => {

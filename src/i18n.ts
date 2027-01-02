@@ -93,6 +93,7 @@ const portuguese = {
   'README snippet copied to clipboard.': 'Trecho para README copiado para a área de transferência.',
   'Copy DOT': 'Copiar DOT',
   'Download DOT': 'Baixar DOT',
+  'Download Draw.io (.drawio)': 'Baixar Draw.io (.drawio)',
   'Topology diagram downloaded.': 'Diagrama de topologia baixado.',
   'Architecture': 'Arquitetura',
   'Details': 'Detalhes',
