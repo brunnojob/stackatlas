@@ -17,6 +17,9 @@ export function mergeBackup(current: Backup, backup: Backup) {
     merged.set(item.id, item)
   }
   const canvasNotes = mergeNotes(current.canvasNotes, backup.canvasNotes)
+  if (canvasNotes.some((note) => merged.has(note.id))) {
+    return 'Cannot merge a canvas note and a resource with the same ID.'
+  }
   return {
     resources: [...merged.values()],
     currency: importedCosts || !current.resources.length ? backup.currency : current.currency,

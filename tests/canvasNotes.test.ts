@@ -9,7 +9,7 @@ import { equalResourceSnapshots } from '../src/canvasHistory'
 import { addNote, noteDiff, removeNote, updateNote } from '../src/canvasNotes'
 import { backupPayload, encryptWorkspace, readBackupFile, renewalsCsv } from '../src/files'
 import { exportSchema, type CanvasNote, type Resource } from '../src/model'
-import { changeCanvasNotes, db, observeResourceChanges, replaceWorkspace } from '../src/storage'
+import { changeCanvasNotes, db, observeResourceChanges, replaceWorkspace, restoreBackup } from '../src/storage'
 
 const project: Resource = {
   id: 'proj', kind: 'project', name: 'API', notes: '', status: 'Paused',
@@ -108,4 +108,14 @@ test('the CSV export and the workspace action leave notes out', async (t) => {
   assert.match(valid.stdout, /\| 0 \| 1 \| 0 \| 0 \| 0 \|/)
   assert.equal(valid.stdout.includes('read replica'), false)
   assert.equal((await run([{ ...note, x: null }])).status, 1)
+})
+
+test('merging valid backups cannot introduce a shared note and resource ID', () => {
+  const withNote = { resources: [], canvasNotes: [{ ...note, id: project.id }], currency: 'USD' as const }
+  const withProject = { resources: [project], currency: 'USD' as const }
+  for (const [current, incoming] of [[withNote, withProject], [withProject, withNote]]) {
+    assert.equal(mergeBackup(current, incoming), 'Cannot merge a canvas note and a resource with the same ID.')
+  }
+  const invalid = { ...withProject, canvasNotes: withNote.canvasNotes }
+  assert.throws(() => restoreBackup(withProject, invalid, true), /Note IDs must be unique/)
 })

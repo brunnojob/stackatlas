@@ -73,12 +73,13 @@ export function restoreResourceSnapshot(expected: ResourceSnapshot, replacement:
   })
 }
 
-function validatedResources(resources: Resource[]) {
+function validatedResources(resources: Resource[], canvasNotes?: CanvasNote[]) {
   return exportSchema.parse({
     format: 'stackatlas',
     version: 1,
     exportedAt: new Date().toISOString(),
     resources,
+    canvasNotes,
   }).resources.map(stripEmptyEndpoint)
 }
 
@@ -111,7 +112,7 @@ export function replaceWorkspace({ resources, currency, canvasNotes = [] }: { re
 }
 
 export function restoreBackup(current: Backup, result: Backup, merge: boolean) {
-  const resources = validatedResources(result.resources)
+  const resources = validatedResources(result.resources, result.canvasNotes)
   const canvasNotes = validatedNotes(result.canvasNotes ?? [])
   return db.transaction('rw', db.workspace, db.reminders, async () => {
     // Confirm the exact preview, including an empty workspace, before writing.

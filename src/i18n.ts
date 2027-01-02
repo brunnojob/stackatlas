@@ -185,6 +185,7 @@ const portuguese = {
   'Replace all saved resources and clear reminder history.': 'Substitui todos os recursos salvos e apaga o histórico de lembretes.',
   'After import, {count} resources in {currency}.': 'Após a importação, {count} recursos em {currency}.',
   'Cannot merge recurring costs in different currencies.': 'Não é possível mesclar custos recorrentes em moedas diferentes.',
+  'Cannot merge a canvas note and a resource with the same ID.': 'Não é possível mesclar uma nota do canvas e um recurso com o mesmo ID.',
   'Cannot merge different resource types with the same ID.': 'Não é possível mesclar recursos de tipos diferentes com o mesmo ID.',
   'Select Replace to use the backup below.': 'Selecione Substituir para usar o backup mostrado abaixo.',
   'The workspace changed. Open the backup again to review the latest changes.': 'A área de trabalho mudou. Abra o backup novamente para revisar as alterações mais recentes.',
