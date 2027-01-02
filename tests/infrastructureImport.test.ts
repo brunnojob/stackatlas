@@ -700,3 +700,11 @@ test('Terraform HCL import stops cleanly on unclosed strings, braces and interpo
   assert.throws(() => parseTerraformHcl('x = "${ abc'), { code: 'empty' })
   assert.throws(() => parseTerraformHcl('x = "abc\\'), { code: 'empty' })
 })
+
+test('long and Unicode heredoc markers keep example resources inside plain text', () => {
+  for (const tag of ['A'.repeat(220), 'Exemplo_α']) {
+    const hcl = ['locals {', '  doc = <<' + tag, '}', 'resource "aws_db_instance" "inside_text" {}', tag,
+      '}', 'resource "aws_db_instance" "real" {}'].join('\n')
+    assert.deepEqual(parseTerraformHcl(hcl).map(node => node.name), ['real'])
+  }
+})

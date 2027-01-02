@@ -111,11 +111,14 @@ function skipHclString(text: string, start: number): number {
 export function parseTerraformHcl(text: string): NodeSpec[] {
   if (new TextEncoder().encode(text).byteLength > infrastructureFileLimit) throw new InfrastructureImportError('file-size')
   const header = /resource[ \t]+"([^"\\\n]*)"[ \t]+"([^"\\\n]*)"[ \t]*\{/y
+  const heredoc = /<<-?([\p{ID_Start}_][\p{ID_Continue}-]*)[ \t]*\r?\n/uy
   const nodes: NodeSpec[] = []
   const seen = new Set<string>()
   let depth = 0
   for (let i = 0; i < text.length;) {
     const char = text[i]
+    heredoc.lastIndex = i
+    const opening = char === '<' ? heredoc.exec(text) : null
     if (char === '#' || text.startsWith('//', i)) {
       const end = text.indexOf('\n', i)
       i = end < 0 ? text.length : end
@@ -124,10 +127,11 @@ export function parseTerraformHcl(text: string): NodeSpec[] {
       i = end < 0 ? text.length : end + 2
     } else if (char === '"') {
       i = skipHclString(text, i)
-    } else if (text.startsWith('<<', i) && /^<<-?([A-Za-z_][\w-]*)[ \t]*\r?\n/.test(text.slice(i, i + 200))) {
-      const [opening, tag] = /^<<-?([A-Za-z_][\w-]*)[ \t]*\r?\n/.exec(text.slice(i, i + 200))!
-      const end = new RegExp(`^[ \\t]*${tag}[ \\t]*\\r?$`, 'm').exec(text.slice(i + opening.length))
-      i = end ? i + opening.length + end.index + end[0].length : text.length
+    } else if (opening) {
+      const bodyStart = heredoc.lastIndex
+      const tag = opening[1]
+      const end = new RegExp(`^[ \\t]*${tag}[ \\t]*\\r?$`, 'm').exec(text.slice(bodyStart))
+      i = end ? bodyStart + end.index + end[0].length : text.length
     } else if (char === '{') {
       depth++
       i++
