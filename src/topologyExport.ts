@@ -35,6 +35,7 @@ export type ExportOptions = {
 export type PngScale = 2 | 3
 export type MermaidDirection = 'TD' | 'LR'
 export type MermaidNode = Pick<ExportNode, 'id' | 'kind' | 'name'>
+export type DrawioNode = Pick<ExportNode, 'id' | 'x' | 'y' | 'kind' | 'name'>
 
 const mermaidGroups: { kind: ResourceKind; label: string }[] = [
   { kind: 'domain', label: 'Domains' },
@@ -143,6 +144,63 @@ export function makeTopologyDot(nodes: MermaidNode[], edges: ExportEdge[]) {
     lines.push(`  ${from} -> ${to}${text ? ` [label="${text}"]` : ''};`)
   }
   lines.push('}', '')
+  return lines.join('\n')
+}
+
+function drawioCoord(value: number) {
+  return Number.isFinite(value) ? Math.round(value) : 0
+}
+
+/**
+ * Serialize the topology graph as a Draw.io / diagrams.net compatible mxfile XML
+ * document preserving node labels, positions and directed edge connections.
+ * Node ids are mapped to positional mxCell ids so arbitrary resource ids cannot
+ * collide with Draw.io's reserved root cells (0 and 1) or break XML attributes.
+ * Returns null for an empty graph, mirroring makeTopologyMermaid and makeTopologyDot.
+ */
+export function makeTopologyDrawio(nodes: DrawioNode[], edges: ExportEdge[]) {
+  const unique = nodes.filter((node, index) => nodes.findIndex((item) => item.id === node.id) === index)
+  if (!unique.length) return null
+  const cellId = new Map(unique.map((node, index) => [node.id, `n${index}`]))
+  const lines = [
+    '<?xml version="1.0" encoding="UTF-8"?>',
+    '<mxfile host="StackAtlas">',
+    '  <diagram id="stackatlas-topology" name="Topology">',
+    '    <mxGraphModel dx="1000" dy="600" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="1169" pageHeight="827">',
+    '      <root>',
+    '        <mxCell id="0" />',
+    '        <mxCell id="1" parent="0" />',
+  ]
+  for (const node of unique) {
+    const id = cellId.get(node.id)!
+    const value = escapeXml(node.name)
+    lines.push(
+      `        <mxCell id="${id}" value="${value}" style="rounded=1;whiteSpace=wrap;html=0;" vertex="1" parent="1">`,
+      `          <mxGeometry x="${drawioCoord(node.x)}" y="${drawioCoord(node.y)}" width="${nodeWidth}" height="${nodeHeight}" as="geometry" />`,
+      '        </mxCell>',
+    )
+  }
+  const seen = new Set<string>()
+  let edgeIndex = 0
+  for (const { source, target, label, style } of edges) {
+    const from = cellId.get(source), to = cellId.get(target)
+    if (!from || !to || seen.has(`${from}->${to}`)) continue
+    seen.add(`${from}->${to}`)
+    const edgeStyle = `edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=0;${style === 'dashed' ? 'dashed=1;' : ''}`
+    const value = escapeXml((label ?? '').trim())
+    lines.push(
+      `        <mxCell id="e${edgeIndex++}" value="${value}" style="${edgeStyle}" edge="1" parent="1" source="${from}" target="${to}">`,
+      '          <mxGeometry relative="1" as="geometry" />',
+      '        </mxCell>',
+    )
+  }
+  lines.push(
+    '      </root>',
+    '    </mxGraphModel>',
+    '  </diagram>',
+    '</mxfile>',
+    '',
+  )
   return lines.join('\n')
 }
 

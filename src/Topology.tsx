@@ -11,7 +11,7 @@ import { downloadBlob } from './files'
 import { makeTopologyHtml } from './topologyHtml'
 import { formatReadmeSnippet } from './handoff'
 import { adrFileName, adrTitle, formatAdr } from './adr'
-import { canExportPng, defaultExportPadding, makeTopologyDot, makeTopologyMermaid, makeTopologyPlantUml, makeTopologyPng, makeTopologySvg, maxExportPadding, placeEdgeBadge, topologyConnectionPath, type DiagramRect, type MermaidDirection, type PngScale } from './topologyExport'
+import { canExportPng, defaultExportPadding, makeTopologyDot, makeTopologyDrawio, makeTopologyMermaid, makeTopologyPlantUml, makeTopologyPng, makeTopologySvg, maxExportPadding, placeEdgeBadge, topologyConnectionPath, type DiagramRect, type MermaidDirection, type PngScale } from './topologyExport'
 import { SNAP_GRID_SIZE, autoLayout, mergePositions, snapPosition, withPositions, type LayoutDirection, type Position as LayoutPosition, type PositionMap } from './layout'
 import { dependencyFocus } from './dependencyFocus'
 import { computeTopologyFilter, toggleHiddenKind } from './topologyFilter'
@@ -566,6 +566,20 @@ export function Topology({ resources, canvasNotes, changeNotes, today, mode, set
     downloadBlob(new Blob([diagram], { type: 'text/vnd.graphviz;charset=utf-8' }), 'stackatlas-topology.dot')
     setExportNotice('Topology diagram downloaded.')
   }
+  function downloadDrawioDiagram() {
+    setExportError(null)
+    setExportNotice(null)
+    const xml = makeTopologyDrawio(
+      selectedNodes.map(({ id, position, data: { resource } }) => ({
+        id, x: position.x, y: position.y, kind: resource.kind, name: resource.name,
+      })),
+      exportEdges(),
+    )
+    if (!xml) return
+    if (exportMenu.current) exportMenu.current.open = false
+    downloadBlob(new Blob([xml], { type: 'application/xml;charset=utf-8' }), 'stackatlas-topology.drawio')
+    setExportNotice('Topology diagram downloaded.')
+  }
   async function exportDiagram(format: 'svg' | 'png' | 'html') {
     setExportError(null)
     setExportNotice(null)
@@ -645,6 +659,7 @@ export function Topology({ resources, canvasNotes, changeNotes, today, mode, set
               <div className="export-buttons">
                 <button type="button" className="button" onClick={() => void copyDiagram('dot')}>{t('Copy DOT')}</button>
                 <button type="button" className="button" onClick={downloadDotDiagram}>{t('Download DOT')}</button>
+                <button type="button" className="button export-wide" onClick={downloadDrawioDiagram}>{t('Download Draw.io (.drawio)')}</button>
               </div>
             </div>
           </details>}
