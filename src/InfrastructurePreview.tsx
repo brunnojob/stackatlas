@@ -8,7 +8,7 @@ import { CloseButton, KindIcon, Modal } from './ui'
 const errorMessages: Record<InfrastructureErrorCode, Message> = {
   'file-size': 'Choose an infrastructure file under 1 MiB.',
   syntax: 'The infrastructure file could not be parsed.',
-  format: 'Choose a Terraform v4 state (.tfstate), Docker Compose YAML, Dockerfile, package.json, pyproject.toml, .env.example, SQL (.sql), Prisma, Drizzle or SQLAlchemy schema file.',
+  format: 'Choose a Terraform v4 state (.tfstate) or configuration (.tf), Docker Compose YAML, Dockerfile, package.json, pyproject.toml, .env.example, SQL (.sql), Prisma, Drizzle or SQLAlchemy schema file.',
   empty: 'No supported resources were found.',
   'node-limit': 'Import at most 100 resources at a time.',
 }

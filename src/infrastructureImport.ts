@@ -82,6 +82,53 @@ export function parseTerraformState(text: string): NodeSpec[] {
   return nodes
 }
 
+/** Read top-level `resource "type" "label" {` headers only. Bodies, values, comments, strings and heredocs are skipped, never copied. */
+export function parseTerraformHcl(text: string): NodeSpec[] {
+  if (new TextEncoder().encode(text).byteLength > infrastructureFileLimit) throw new InfrastructureImportError('file-size')
+  const header = /resource[ \t]+"([^"\\\n]*)"[ \t]+"([^"\\\n]*)"[ \t]*\{/y
+  const nodes: NodeSpec[] = []
+  const seen = new Set<string>()
+  let depth = 0
+  for (let i = 0; i < text.length;) {
+    const char = text[i]
+    if (char === '#' || text.startsWith('//', i)) {
+      const end = text.indexOf('\n', i)
+      i = end < 0 ? text.length : end
+    } else if (text.startsWith('/*', i)) {
+      const end = text.indexOf('*/', i + 2)
+      i = end < 0 ? text.length : end + 2
+    } else if (char === '"') {
+      for (i++; i < text.length && text[i] !== '"' && text[i] !== '\n'; i++) if (text[i] === '\\') i++
+      i++
+    } else if (text.startsWith('<<', i) && /^<<-?([A-Za-z_][\w-]*)[ \t]*\r?\n/.test(text.slice(i, i + 200))) {
+      const [opening, tag] = /^<<-?([A-Za-z_][\w-]*)[ \t]*\r?\n/.exec(text.slice(i, i + 200))!
+      const end = new RegExp(`^[ \\t]*${tag}[ \\t]*\\r?$`, 'm').exec(text.slice(i + opening.length))
+      i = end ? i + opening.length + end.index + end[0].length : text.length
+    } else if (char === '{') {
+      depth++
+      i++
+    } else if (char === '}') {
+      depth = Math.max(0, depth - 1)
+      i++
+    } else if (depth === 0 && char === 'r' && !/[\w-]/.test(text[i - 1] ?? '')) {
+      header.lastIndex = i
+      const match = header.exec(text)
+      if (!match) { i++; continue }
+      i = header.lastIndex
+      depth++
+      const label = name(match[2], /^[a-zA-Z0-9][a-zA-Z0-9_-]*$/)
+      const spec = label && terraformResource(match[1], label)
+      const key = JSON.stringify([match[1], label])
+      if (!spec || seen.has(key)) continue
+      seen.add(key)
+      nodes.push(spec)
+      if (nodes.length > infrastructureNodeLimit) throw new InfrastructureImportError('node-limit')
+    } else i++
+  }
+  if (!nodes.length) throw new InfrastructureImportError('empty')
+  return nodes
+}
+
 /** Format a port as `published:target`, without host addresses. Ports set through variables are left out. */
 function portLabel(target: string, published = '', protocol = ''): string | undefined {
   const valid = (value: string) => {
@@ -614,6 +661,7 @@ export async function readInfrastructureFile(file: File, includeDev = false) {
   if (filename.endsWith('.tfstate')) {
     return { stack: 'Terraform', nodes: parseTerraformState(await file.text()), projectName: undefined } as const
   }
+  if (filename.endsWith('.tf')) return { stack: 'Terraform', nodes: parseTerraformHcl(await file.text()), projectName: undefined } as const
   if (/^(?:dockerfile|containerfile)(?:\..+)?$|\.dockerfile$/.test(filename)) return { ...parseDockerfile(await file.text()), projectName: undefined }
   if (/\.ya?ml$/.test(filename)) {
     return { stack: 'Docker Compose', nodes: await parseCompose(await file.text()), projectName: undefined } as const

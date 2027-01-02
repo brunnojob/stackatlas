@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { infrastructureFileLimit, makeInfrastructureResources, parseCompose, parseDockerfile, parseDrizzleSchema, parseEnvExample, parsePackageJson, parsePastedInfrastructure, parsePrismaSchema, parsePyprojectToml, parseSqlAlchemyModels, parseSqlSchema, parseTerraformState, readInfrastructureFile } from '../src/infrastructureImport'
+import { infrastructureFileLimit, makeInfrastructureResources, parseCompose, parseDockerfile, parseDrizzleSchema, parseEnvExample, parsePackageJson, parsePastedInfrastructure, parsePrismaSchema, parsePyprojectToml, parseSqlAlchemyModels, parseSqlSchema, parseTerraformHcl, parseTerraformState, readInfrastructureFile } from '../src/infrastructureImport'
 import { exportSchema } from '../src/model'
 
 const redact = 'SHOULD_NOT_APPEAR'
@@ -596,4 +596,50 @@ test('Python runtime tags accept common drivers without retaining direct URLs or
   const result = parsePyprojectToml('[project]\ndependencies = ["psycopg2-binary>=2", "djangorestframework @ https://example.org/private"]')
   assert.deepEqual(result.nodes[0].runtimeTags, ['psycopg2-binary', 'djangorestframework'])
   assert.equal(JSON.stringify(result).includes('private'), false)
+})
+
+test('Terraform HCL import reads top-level resource labels and ignores everything else', async () => {
+  const hcl = [
+    '# resource "aws_db_instance" "commented" {}',
+    '// resource "aws_lambda_function" "commented" {}',
+    '/* resource "aws_ecs_service" "commented" {',
+    '} */',
+    'variable "password" { default = "SHOULD_NOT_APPEAR" }',
+    'data "aws_db_instance" "existing" {}',
+    'module "cache" {',
+    '  source = "./cache"',
+    '  resource "aws_elasticache_cluster" "nested" {}',
+    '}',
+    'resource "aws_db_instance" "primary" {',
+    '  password = "SHOULD_NOT_APPEAR"',
+    '  tags = { Name = "resource \\"aws_lambda_function\\" \\"quoted\\" {" }',
+    '  lifecycle { ignore_changes = [tags] }',
+    '  user_data = <<-EOT',
+    '    resource "aws_ecs_service" "heredoc" {',
+    '  EOT',
+    '}',
+    'resource "aws_db_instance" "primary" {}',
+    'resource "aws_lambda_function" "worker" { runtime = "${var.x}" }',
+    'resource "aws_vpc" "unknown" {}',
+    'resource "google_redis_instance" "bad label!" {}',
+    'resource "google_redis_instance" "sessions" {}',
+  ].join('\n')
+  const values = parseTerraformHcl(hcl)
+  assert.deepEqual(values, [
+    { kind: 'database', name: 'primary', engine: 'Other' },
+    { kind: 'service', name: 'worker', serviceType: 'Worker' },
+    { kind: 'service', name: 'sessions', serviceType: 'Cache' },
+  ])
+  assert.ok(!JSON.stringify(values).includes('SHOULD_NOT_APPEAR'))
+  const file = await readInfrastructureFile(new File([hcl], 'Main.TF'))
+  assert.equal(file.stack, 'Terraform')
+  assert.equal(file.nodes.length, 3)
+})
+
+test('Terraform HCL import rejects files without supported resources and over the limits', () => {
+  assert.throws(() => parseTerraformHcl(''), { code: 'empty' })
+  assert.throws(() => parseTerraformHcl('# resource "aws_db_instance" "x" {}\ndata "aws_db_instance" "y" {}\nmodule "m" {}'), { code: 'empty' })
+  assert.throws(() => parseTerraformHcl('resource "aws_vpc" "main" {}'), { code: 'empty' })
+  assert.throws(() => parseTerraformHcl('ž'.repeat(infrastructureFileLimit / 2 + 1)), { code: 'file-size' })
+  assert.throws(() => parseTerraformHcl(Array.from({ length: 101 }, (_, index) => `resource "aws_db_instance" "db${index}" {}`).join('\n')), { code: 'node-limit' })
 })
