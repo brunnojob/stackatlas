@@ -183,6 +183,10 @@ export function pruneEdgeLabels(resource: Resource): Resource {
   return result
 }
 
+// Notes sit beside resources, so costs, checks and diagram exports never count them.
+export const canvasNoteSchema = z.strictObject({ id: idSchema, text: notesSchema, x: z.number(), y: z.number() })
+export type CanvasNote = z.infer<typeof canvasNoteSchema>
+
 export const exportSchema = z.strictObject({
   // The producer name can change independently of the backup structure.
   format: z.string().regex(/^[a-z0-9-]{1,64}$/),
@@ -190,10 +194,15 @@ export const exportSchema = z.strictObject({
   exportedAt: z.iso.datetime(),
   currency: currencySchema.default(defaultCurrency),
   resources: z.array(resourceSchema),
-}).superRefine(({ resources }, context) => {
+  canvasNotes: z.array(canvasNoteSchema).optional(),
+}).superRefine(({ resources, canvasNotes }, context) => {
   const byId = new Map(resources.map((resource) => [resource.id, resource]))
   if (byId.size !== resources.length) {
     context.addIssue({ code: 'custom', path: ['resources'], message: 'Resource IDs must be unique.' })
+  }
+  const noteIds = canvasNotes?.map(({ id }) => id) ?? []
+  if (new Set(noteIds).size !== noteIds.length || noteIds.some((id) => byId.has(id))) {
+    context.addIssue({ code: 'custom', path: ['canvasNotes'], message: 'Note IDs must be unique.' })
   }
 
   resources.forEach((resource, index) => {

@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react'
 import { backupDiff, mergeBackup, type Backup } from './backupDiff'
+import { noteDiff } from './canvasNotes'
 import { usePreferences } from './preferences'
 import { CloseButton, Modal } from './ui'
 
@@ -18,6 +19,7 @@ export function BackupPreview({ current, backup, busy, close, confirm }: {
   const result = merge ? merged : backup
   const canConfirm = merge || replace
   const { projects, nodes, links } = useMemo(() => backupDiff(current.resources, result.resources), [current, result])
+  const notes = noteDiff(current.canvasNotes, result.canvasNotes)
   return (
     <Modal close={close} labelledBy="backup-heading" className="modal confirm-modal backup-preview">
       <header><h2 id="backup-heading">{t('Import this backup?')}</h2><CloseButton onClick={close} /></header>
@@ -37,6 +39,8 @@ export function BackupPreview({ current, backup, busy, close, confirm }: {
             <tr><th scope="row">{t('Projects')}</th><td>{projects.added}</td><td>{projects.updated}</td><td>{projects.removed}</td></tr>
             <tr><th scope="row">{t('Other nodes')}</th><td>{nodes.added}</td><td>{nodes.updated}</td><td>{nodes.removed}</td></tr>
             <tr><th scope="row">{t('Links')}</th><td>{links.added}</td><td>—</td><td>{links.removed}</td></tr>
+            {notes.added + notes.updated + notes.removed > 0 &&
+              <tr><th scope="row">{t('Canvas notes')}</th><td>{notes.added}</td><td>{notes.updated}</td><td>{notes.removed}</td></tr>}
           </tbody>
         </table>
         <p>{t('After import, {count} resources in {currency}.', { count: result.resources.length, currency: result.currency })}</p>

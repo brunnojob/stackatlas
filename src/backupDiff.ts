@@ -1,6 +1,7 @@
-import { isRenewal, type Currency, type Resource } from './model'
+import { mergeNotes } from './canvasNotes'
+import { isRenewal, type CanvasNote, type Currency, type Resource } from './model'
 
-export type Backup = { resources: Resource[]; currency: Currency }
+export type Backup = { resources: Resource[]; currency: Currency; canvasNotes?: CanvasNote[] }
 
 export function mergeBackup(current: Backup, backup: Backup) {
   const merged = new Map(current.resources.map((item) => [item.id, item]))
@@ -15,9 +16,11 @@ export function mergeBackup(current: Backup, backup: Backup) {
     if (local && local.kind !== item.kind) return 'Cannot merge different resource types with the same ID.'
     merged.set(item.id, item)
   }
+  const canvasNotes = mergeNotes(current.canvasNotes, backup.canvasNotes)
   return {
     resources: [...merged.values()],
     currency: importedCosts || !current.resources.length ? backup.currency : current.currency,
+    ...(canvasNotes.length ? { canvasNotes } : {}),
   }
 }
 

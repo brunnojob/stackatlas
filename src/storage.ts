@@ -1,5 +1,5 @@
 import Dexie, { type Table } from 'dexie'
-import { budgetCapSchema, currencySchema, defaultCurrency, exportSchema, isRenewal, pruneEdgeLabels, stripEmptyEndpoint, type Currency, type Database, type Domain, type Project, type Resource, type Service } from './model'
+import { budgetCapSchema, currencySchema, defaultCurrency, exportSchema, isRenewal, pruneEdgeLabels, stripEmptyEndpoint, canvasNoteSchema, type CanvasNote, type Currency, type Database, type Domain, type Project, type Resource, type Service } from './model'
 import type { Backup } from './backupDiff'
 import { copyProjectStack } from './projectCopy'
 import { cloneResource } from './duplicateResource'
@@ -9,6 +9,7 @@ import { equalResourceSnapshots, type ResourceChange, type ResourceSnapshot } fr
 interface Workspace {
   id: 'workspace'
   resources: Resource[]
+  canvasNotes?: CanvasNote[]
   currency?: Currency
   monthlyCap?: number
   queueOrder?: string[]
@@ -47,7 +48,7 @@ export function observeResourceChanges(observer: (change: ResourceChange) => voi
 async function trackResourceChange<T>(mutate: () => Promise<T>): Promise<T> {
   const { before, after, result } = await db.transaction('rw', db.workspace, async () => {
     const current = await readWorkspace()
-    const before = current && { currency: current.currency, resources: structuredClone(current.resources) }
+    const before = current && { currency: current.currency, resources: structuredClone(current.resources), canvasNotes: structuredClone(current.canvasNotes) }
     const result = await mutate()
     const after = await readWorkspace()
     return { before, after, result }
@@ -64,7 +65,10 @@ export function restoreResourceSnapshot(expected: ResourceSnapshot, replacement:
     if (!current || !equalResourceSnapshots(current, expected) || current.currency !== replacement.currency) return false
     // Only resources are restored. Never clear reminder receipts or overwrite queue
     // order, currency or other metadata as part of a canvas undo.
-    await db.workspace.update('workspace', { resources: validatedResources(replacement.resources) })
+    await db.workspace.update('workspace', {
+      resources: validatedResources(replacement.resources),
+      canvasNotes: validatedNotes(replacement.canvasNotes ?? []),
+    })
     return true
   })
 }
@@ -78,16 +82,29 @@ function validatedResources(resources: Resource[]) {
   }).resources.map(stripEmptyEndpoint)
 }
 
-export function replaceWorkspace({ resources, currency }: { resources: Resource[]; currency?: Currency }, onlyIfEmpty = false) {
+function validatedNotes(notes: CanvasNote[]) {
+  return canvasNoteSchema.array().parse(notes)
+}
+
+export function changeCanvasNotes(change: (notes: CanvasNote[]) => CanvasNote[]) {
+  return trackResourceChange(() => db.transaction('rw', db.workspace, async () => {
+    const workspace = await readWorkspace()
+    if (!workspace) throw new Error('Workspace is unavailable.')
+    await db.workspace.update('workspace', { canvasNotes: validatedNotes(change(workspace.canvasNotes ?? [])) })
+  }))
+}
+
+export function replaceWorkspace({ resources, currency, canvasNotes = [] }: { resources: Resource[]; currency?: Currency; canvasNotes?: CanvasNote[] }, onlyIfEmpty = false) {
   const validated = validatedResources(resources)
+  const notes = validatedNotes(canvasNotes)
   return db.transaction('rw', db.workspace, db.reminders, async () => {
     // Read directly in this transaction (not via the readWorkspace helper) so
     // the emptiness check and the put stay in the same read-write transaction:
     // a concurrent write queued meanwhile either commits before this read (and
     // is seen here) or waits until after the replacement commits.
     const workspace = await db.workspace.get('workspace')
-    if (onlyIfEmpty && workspace?.resources.length) return false
-    await db.workspace.put({ id: 'workspace', resources: validated, currency: currency ?? workspace?.currency ?? defaultCurrency })
+    if (onlyIfEmpty && (workspace?.resources.length || workspace?.canvasNotes?.length)) return false
+    await db.workspace.put({ id: 'workspace', resources: validated, ...(notes.length ? { canvasNotes: notes } : {}), currency: currency ?? workspace?.currency ?? defaultCurrency })
     await db.reminders.clear()
     return true
   })
@@ -95,12 +112,15 @@ export function replaceWorkspace({ resources, currency }: { resources: Resource[
 
 export function restoreBackup(current: Backup, result: Backup, merge: boolean) {
   const resources = validatedResources(result.resources)
+  const canvasNotes = validatedNotes(result.canvasNotes ?? [])
   return db.transaction('rw', db.workspace, db.reminders, async () => {
     // Confirm the exact preview, including an empty workspace, before writing.
     const stored = await readWorkspace()
-    if (stored?.currency !== current.currency || JSON.stringify(stored.resources) !== JSON.stringify(current.resources)) return false
+    if (stored?.currency !== current.currency || JSON.stringify(stored.resources) !== JSON.stringify(current.resources)
+      || JSON.stringify(stored.canvasNotes ?? []) !== JSON.stringify(current.canvasNotes ?? [])) return false
     await db.workspace.put({
       id: 'workspace', resources, currency: result.currency,
+      ...(canvasNotes.length ? { canvasNotes } : {}),
       ...(merge ? { queueOrder: stored.queueOrder, monthlyCap: stored.monthlyCap } : {}),
     })
     if (!merge) await db.reminders.clear()

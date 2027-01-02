@@ -88,6 +88,7 @@ function validate(data) {
     exportedAt: timestamp,
     currency: optional(oneOf('USD', 'BRL', 'EUR', 'GBP')),
     resources: Array.isArray,
+    canvasNotes: optional(Array.isArray),
   }, 'workspace')
 
   const indexed = new Map()
@@ -97,6 +98,15 @@ function validate(data) {
     checkFields(resource, { ...shapes[resource.kind], kind: oneOf(resource.kind) }, path)
     if (indexed.has(resource.id)) throw new Error(`${path}.id is duplicated.`)
     indexed.set(resource.id, resource)
+  }
+
+  // Notes are only checked: they are not resources and are left out of the summary.
+  const noteIds = new Set()
+  for (const [index, note] of (data.canvasNotes ?? []).entries()) {
+    const path = `canvasNotes[${index}]`
+    checkFields(note, { id, text: text(3000), x: Number.isFinite, y: Number.isFinite }, path)
+    if (indexed.has(note.id) || noteIds.has(note.id)) throw new Error(`${path}.id is duplicated.`)
+    noteIds.add(note.id)
   }
 
   const checkLinks = (links, kind, path) => {

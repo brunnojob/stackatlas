@@ -1,10 +1,11 @@
 import { HISTORY_LIMIT } from './history'
 import { positionsEqual, type PositionMap } from './layout'
-import type { Currency, Resource } from './model'
+import type { CanvasNote, Currency, Resource } from './model'
 
 export interface ResourceSnapshot {
   resources: Resource[]
   currency: Currency
+  canvasNotes?: CanvasNote[]
 }
 
 export interface ResourceChange {
@@ -31,6 +32,7 @@ export function emptyCanvasJournal(): CanvasJournal {
 
 export function equalResourceSnapshots(a: ResourceSnapshot, b: ResourceSnapshot): boolean {
   return a.currency === b.currency && JSON.stringify(a.resources) === JSON.stringify(b.resources)
+    && JSON.stringify(a.canvasNotes ?? []) === JSON.stringify(b.canvasNotes ?? [])
 }
 
 export function recordCanvasChange(journal: CanvasJournal, change: CanvasChange): CanvasJournal {

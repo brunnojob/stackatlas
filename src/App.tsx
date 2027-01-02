@@ -1,8 +1,8 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState, type ChangeEvent } from 'react'
 import { useLiveQuery } from 'dexie-react-hooks'
 import { ArrowDownToLine, ArrowLeftRight, ArrowUpRight, ArrowUpToLine, CalendarDays, Check, ClipboardPaste, ChevronDown, ChevronRight, Database, FlaskConical, FolderKanban, HardDrive, Keyboard, Languages, Link2, Network, Plus, QrCode, RotateCcw, Search, SunMoon } from 'lucide-react'
-import { appendWorkspaceResources, deleteResource, duplicateProject, duplicateResource, initializeWorkspace, observeResourceChanges, readWorkspace, replaceWorkspace, restoreResourceSnapshot, reorderQueueProject, restoreBackup, saveResource, setMonthlyCap, setWorkspaceCurrency } from './storage'
-import { defaultCurrency, kindLabels, localDate, makeResource, resourceKinds, type Currency, type Project, type Resource, type ResourceKind } from './model'
+import { appendWorkspaceResources, changeCanvasNotes, deleteResource, duplicateProject, duplicateResource, initializeWorkspace, observeResourceChanges, readWorkspace, replaceWorkspace, restoreResourceSnapshot, reorderQueueProject, restoreBackup, saveResource, setMonthlyCap, setWorkspaceCurrency } from './storage'
+import { defaultCurrency, kindLabels, localDate, makeResource, resourceKinds, type CanvasNote, type Currency, type Project, type Resource, type ResourceKind } from './model'
 import { makeDemo } from './demo'
 import { makePreset, presets, presetSummary } from './presets'
 import { describeBackupError, EncryptedBackupError, exportWorkspace, exportWorkspaceEncrypted, readBackup, readBackupFile, type EncryptedBackup } from './files'
@@ -41,6 +41,7 @@ const views = {
 type View = keyof typeof views
 const themeLabels = { light: 'Light', matte: 'Matte', black: 'Obsidian Black' } as const
 const emptyResources: Resource[] = []
+const emptyNotes: CanvasNote[] = []
 const shortcutPreference = 'stackatlas:single-key-shortcuts'
 type WorkspaceQuery = { workspace: Awaited<ReturnType<typeof readWorkspace>>; error: boolean }
 type WorkspaceReplacement = Parameters<typeof replaceWorkspace>[0]
@@ -186,6 +187,7 @@ function WorkspaceApp({ query }: { query: WorkspaceQuery | undefined }) {
   const [infrastructurePreview, setInfrastructurePreview] = useState<{ data: Awaited<ReturnType<typeof readInfrastructureFile>>; pasteProjectId?: string } | null>(null)
 
   const resources = query?.workspace?.resources ?? emptyResources
+  const canvasNotes = query?.workspace?.canvasNotes ?? emptyNotes
   const ready = Boolean(query?.workspace && !query.error)
   const passphraseDialogOpen = encryptExport || Boolean(decrypting)
   const canSearch = ready && !busy && !selection && !quickLog && !showTemplates && !comparing && !qrLink && !backupPreview && !confirmation && !showShortcuts && !pasting && !infrastructurePreview && !passphraseDialogOpen
@@ -469,7 +471,7 @@ function WorkspaceApp({ query }: { query: WorkspaceQuery | undefined }) {
     setBusy(true)
     try {
       const imported = await readBackup(file)
-      setBackupPreview({ current: { resources, currency }, backup: imported })
+      setBackupPreview({ current: { resources, currency, canvasNotes }, backup: imported })
     } catch (error) {
       if (error instanceof EncryptedBackupError) {
         setDecrypting({ backup: error.backup, fileName: file.name })
@@ -488,7 +490,7 @@ function WorkspaceApp({ query }: { query: WorkspaceQuery | undefined }) {
     setBusy(true)
     try {
       const imported = await readBackupFile(new File([JSON.stringify(decrypting.backup)], decrypting.fileName, { type: 'application/json' }), decryptPassphrase)
-      setBackupPreview({ current: { resources, currency }, backup: imported })
+      setBackupPreview({ current: { resources, currency, canvasNotes }, backup: imported })
       setDecrypting(null)
       setDecryptPassphrase('')
       setDecryptError(null)
@@ -527,7 +529,7 @@ function WorkspaceApp({ query }: { query: WorkspaceQuery | undefined }) {
     if (passphrase !== passphraseConfirm) { setPassphraseError('Passphrases do not match.'); return }
     setBusy(true)
     try {
-      await exportWorkspaceEncrypted(resources, currency, passphrase)
+      await exportWorkspaceEncrypted(resources, currency, passphrase, canvasNotes)
       setEncryptExport(false)
       setPassphrase('')
       setPassphraseConfirm('')
@@ -651,6 +653,10 @@ function WorkspaceApp({ query }: { query: WorkspaceQuery | undefined }) {
     }
   }, [busy, ready, t])
 
+  const changeNotes = useCallback((change: (notes: CanvasNote[]) => CanvasNote[]) => {
+    void changeCanvasNotes(change).catch(() => setToast({ message: 'The browser could not update this workspace.', error: true }))
+  }, [])
+
   const create = (kind: ResourceKind) => { if (ready) setSelection({ resource: makeResource(kind, today), existing: false }) }
   const inspect = (resource: Resource) => {
     if (viewFocus?.id !== resource.id) setViewFocus(null)
@@ -684,7 +690,7 @@ function WorkspaceApp({ query }: { query: WorkspaceQuery | undefined }) {
         create('subscription')
         break
       case 'export-json':
-        exportWorkspace(resources, currency)
+        exportWorkspace(resources, currency, canvasNotes)
         setToast({ message: 'Workspace exported' })
         break
       case 'toggle-theme':
@@ -773,7 +779,7 @@ function WorkspaceApp({ query }: { query: WorkspaceQuery | undefined }) {
             </div>
             <button className="button" type="button" disabled={!ready || busy} onClick={() => setShowTemplates(true)}>{t('Workspace templates')}</button>
             <button className="button demo-button" type="button" disabled={!ready || busy} onClick={loadDemo}><FlaskConical size={15} />{t('Load Demo Stack')}</button>
-            <button className="button" type="button" disabled={!ready || busy} onClick={() => { exportWorkspace(resources, currency); setToast({ message: 'Workspace exported' }) }}><ArrowDownToLine size={15} />{t('Export JSON')}</button>
+            <button className="button" type="button" disabled={!ready || busy} onClick={() => { exportWorkspace(resources, currency, canvasNotes); setToast({ message: 'Workspace exported' }) }}><ArrowDownToLine size={15} />{t('Export JSON')}</button>
             <button className="button" type="button" disabled={!ready || busy} onClick={() => void copyShareableLink()}><Link2 size={15} />{t('Copy shareable link')}</button>
             <button className="button" type="button" disabled={!ready || busy} onClick={() => void showQrCode()}><QrCode size={15} />{t('Show QR code')}</button>
             <button className="button" type="button" disabled={!ready || busy} onClick={() => { setEncryptExport(true); setPassphrase(''); setPassphraseConfirm(''); setPassphraseError(null) }}>{t('Export encrypted JSON')}</button>
@@ -784,7 +790,7 @@ function WorkspaceApp({ query }: { query: WorkspaceQuery | undefined }) {
             <button className="button" type="button" disabled={!ready || busy} onClick={() => setPasting(true)} aria-keyshortcuts="Control+Shift+V Meta+Shift+V"><ClipboardPaste size={15} />{t('Paste configuration')}</button>
             <label className="checkbox-row"><input type="checkbox" checked={includeDev} onChange={(event) => setIncludeDev(event.target.checked)} /> {t('Include manifest dev dependencies and scripts')}</label>
             <input ref={infrastructureInput} className="hidden" type="file" aria-label={t('Choose infrastructure file')} onChange={(event) => void importInfrastructure(event)} />
-            <button className="button reset-button" type="button" disabled={!ready || busy} onClick={() => setConfirmation({ title: 'Reset the workspace?', detail: 'This clears all resources and reminder history in this browser. Export JSON first to keep a backup.', label: 'Reset workspace', replacement: { resources: [] }, message: 'Workspace reset', destructive: true })}><RotateCcw size={14} />{t('Reset')}</button>
+            <button className="button reset-button" type="button" disabled={!ready || busy} onClick={() => setConfirmation({ title: 'Reset the workspace?', detail: 'This clears all resources, canvas notes and reminder history in this browser. Export JSON first to keep a backup.', label: 'Reset workspace', replacement: { resources: [] }, message: 'Workspace reset', destructive: true })}><RotateCcw size={14} />{t('Reset')}</button>
           </div>
         </header>
         <main id="main-content" className="main-content" tabIndex={-1} onDragOver={(event) => event.preventDefault()} onDrop={(event) => { event.preventDefault(); const file = event.dataTransfer.files?.[0]; if (file) void importInfrastructureFile(file) }}>
@@ -812,7 +818,7 @@ function WorkspaceApp({ query }: { query: WorkspaceQuery | undefined }) {
           {!ready && !query?.error && !initializationError && <div className="panel notice" role="status">{t('Opening browser storage…')}</div>}
           {!ready && (query?.error || initializationError) && <div className="panel notice" role="alert">{t('IndexedDB could not open. Check your browser’s site storage settings and reload.')}</div>}
           {ready && view === 'topology' && <>
-            <Topology {...screenProps} mode={canvasFocus ? 'graph' : graphMode} setMode={changeMode} create={create}
+            <Topology {...screenProps} canvasNotes={canvasNotes} changeNotes={changeNotes} mode={canvasFocus ? 'graph' : graphMode} setMode={changeMode} create={create}
               duplicateProject={handleDuplicateProject} duplicateResource={handleDuplicateResource} duplicateDisabled={busy}
               focus={canvasFocus} selectedId={selection?.existing ? selection.resource.id : canvasFocus?.id}
               positions={positions} updatePositions={updatePositions} dragging={dragging} beginDrag={beginDrag} finishDrag={finishDrag}

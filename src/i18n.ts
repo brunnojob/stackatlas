@@ -141,7 +141,7 @@ const portuguese = {
   'Reset': 'Limpar',
   'Reset workspace': 'Limpar área de trabalho',
   'Reset the workspace?': 'Limpar a área de trabalho?',
-  'This clears all resources and reminder history in this browser. Export JSON first to keep a backup.': 'Isso apaga todos os recursos e o histórico de lembretes neste navegador. Exporte o JSON antes para manter um backup.',
+  'This clears all resources, canvas notes and reminder history in this browser. Export JSON first to keep a backup.': 'Isso apaga todos os recursos, as notas do canvas e o histórico de lembretes neste navegador. Exporte o JSON antes para manter um backup.',
   'Workspace reset': 'Área de trabalho limpa',
   'Load the demo stack?': 'Carregar a demonstração?',
   'This replaces all saved resources with the example stack. Export JSON first to keep a backup.': 'Isso substitui todos os recursos salvos pelos dados de exemplo. Exporte o JSON antes para manter um backup.',
@@ -601,6 +601,14 @@ const portuguese = {
   '{matched} of {total} shown': '{matched} de {total} visíveis',
   'Toggle {layer} layer': 'Alternar camada {layer}',
   'No resources match the current filter.': 'Nenhum recurso corresponde ao filtro atual.',
+  'Add note': 'Adicionar nota',
+  'Note': 'Nota',
+  'Canvas note': 'Nota do canvas',
+  'Canvas notes': 'Notas do canvas',
+  'Note text': 'Texto da nota',
+  'Write a note…': 'Escreva uma nota…',
+  'Delete note': 'Excluir nota',
+  'Move note with the arrow keys or by dragging': 'Mova a nota com as setas ou arrastando',
 } as const
 
 export type Message = keyof typeof portuguese

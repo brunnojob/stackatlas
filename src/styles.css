@@ -278,6 +278,12 @@ h1, h2, h3, p { margin: 0; }
 .graph-node[data-node-status="planned"] { border-style: dashed; border-left-style: solid; }
 .graph-node[data-node-status="deprecated"] { border-style: dashed; border-left-style: solid; opacity: .76; }
 .graph-node:hover, .react-flow__node.selected .graph-node { border-color: var(--tone); background: var(--hover); opacity: 1; }
+.note-card { width: 100%; height: 100%; display: flex; flex-direction: column; color: var(--text); border: 1px solid color-mix(in srgb, var(--warning) 60%, var(--border)); border-radius: 2px 2px 18px 2px; background: color-mix(in srgb, var(--warning) 16%, var(--surface)); box-shadow: 0 6px 14px var(--shadow); cursor: grab; }
+.note-head { display: flex; align-items: center; justify-content: space-between; padding: 3px 4px 0; }
+.note-grip { display: inline-flex; flex: 1; align-items: center; gap: 5px; padding: 4px; color: var(--warning); font: 600 9px var(--mono); letter-spacing: .08em; text-transform: uppercase; cursor: grab; }
+.note-card .icon-button { width: 24px; height: 24px; }
+.note-card textarea { flex: 1; width: 100%; min-height: 0; resize: none; border: 0; background: transparent; color: var(--text); padding: 4px 9px 10px; font-size: 11.5px; line-height: 1.4; }
+.note-card button:focus-visible, .note-card textarea:focus-visible { outline-offset: -2px; }
 .node-badges { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; width: 100%; }
 .node-status-badge { --dot-color: var(--success); display: inline-flex; align-items: center; gap: 4px; padding: 3px 6px; border: 1px solid color-mix(in srgb, var(--dot-color) 28%, var(--border)); border-radius: 4px; background: color-mix(in srgb, var(--dot-color) 11%, var(--surface)); color: var(--dot-color); font: 500 9px/1.15 var(--mono); letter-spacing: .022em; text-transform: uppercase; white-space: nowrap; }
 .node-status-badge[data-node-status="planned"] { --dot-color: var(--progress); }

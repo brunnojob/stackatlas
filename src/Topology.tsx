@@ -1,7 +1,7 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Background, BackgroundVariant, BaseEdge, EdgeLabelRenderer, getSmoothStepPath, Handle, MarkerType, MiniMap, Position, ReactFlow, ReactFlowProvider, useReactFlow, useStore, type Edge, type EdgeProps, type EdgeTypes, type Node, type NodeChange, type NodeProps } from '@xyflow/react'
-import { ArrowDown, ArrowRight, ArrowUpRight, ChevronDown, Copy, Crosshair, Download, GitFork, Layers3, List, Magnet, Map as MapIcon, Maximize, Minus, Network, Plus, Redo2, Search, Undo2, X } from 'lucide-react'
-import { edgeLabel, getStatus, kindLabels, nodeStatusLabels, resourceKinds, type Project, type Resource, type ResourceKind, type Status } from './model'
+import { Background, BackgroundVariant, BaseEdge, EdgeLabelRenderer, getSmoothStepPath, Handle, MarkerType, MiniMap, Position, ReactFlow, ReactFlowProvider, useReactFlow, useStore, type Edge, type EdgeProps, type EdgeTypes, type Node, type NodeChange, type NodeProps, type ReactFlowInstance } from '@xyflow/react'
+import { ArrowDown, ArrowRight, ArrowUpRight, ChevronDown, Copy, Crosshair, Download, GitFork, Layers3, List, Magnet, Map as MapIcon, Maximize, Minus, Network, Plus, Redo2, Search, StickyNote, Undo2, X } from 'lucide-react'
+import { edgeLabel, getStatus, kindLabels, nodeStatusLabels, resourceKinds, type CanvasNote, type Project, type Resource, type ResourceKind, type Status } from './model'
 import { Badge, EmptyState, KindIcon, kindIcons } from './ui'
 import { EndpointHealth } from './EndpointHealth'
 import { displayChoice, type Message, type Translator } from './i18n'
@@ -14,6 +14,8 @@ import { canExportPng, defaultExportPadding, makeTopologyMermaid, makeTopologyPn
 import { SNAP_GRID_SIZE, autoLayout, mergePositions, snapPosition, withPositions, type LayoutDirection, type Position as LayoutPosition, type PositionMap } from './layout'
 import { dependencyFocus } from './dependencyFocus'
 import { computeTopologyFilter, toggleHiddenKind } from './topologyFilter'
+import { addNote, noteSize, removeNote, updateNote } from './canvasNotes'
+import { NoteCard, type NoteActions, type NoteNode } from './NoteCard'
 
 export type GraphMode = 'graph' | 'list'
 type ExportTheme = 'light' | 'matte'
@@ -26,6 +28,7 @@ type ResourceNode = Node<{
   outgoing: boolean
   duplicate?: DuplicateAction
 }, 'resource'>
+type CanvasNode = ResourceNode | NoteNode
 function resourceSubtitle(resource: Resource, t: Translator, money: (amount: number) => string) {
   switch (resource.kind) {
     case 'domain': return resource.registrar || t('Domain')
@@ -108,7 +111,7 @@ const GraphNode = memo(function GraphNode({ data }: NodeProps<ResourceNode>) {
   )
 })
 
-const nodeTypes = { resource: GraphNode }
+const nodeTypes = { resource: GraphNode, note: NoteCard }
 
 function ConnectionLabelEdge({ id, label, data, sourceX, sourceY, sourcePosition, targetX, targetY, targetPosition, markerStart, markerEnd, style, interactionWidth }: EdgeProps) {
   const [path, labelX, labelY] = getSmoothStepPath({ sourceX, sourceY, sourcePosition, targetX, targetY, targetPosition })
@@ -180,13 +183,13 @@ function GraphMinimap() {
   const compact = useStore((state) => state.width < 480)
 
   return (
-    <MiniMap<ResourceNode>
+    <MiniMap<CanvasNode>
       position="top-right" pannable
       ariaLabel={t('Minimap. Click or drag to pan.')}
       style={compact ? { width: 116, height: 76 } : { width: 160, height: 100 }}
       bgColor="var(--surface)" maskColor="color-mix(in srgb, var(--canvas) 55%, transparent)"
       maskStrokeColor="var(--accent)" maskStrokeWidth={1.5}
-      nodeColor={(node) => `var(--${node.data.resource.kind}-tone)`}
+      nodeColor={(node) => node.type === 'note' ? 'var(--warning)' : `var(--${node.data.resource.kind}-tone)`}
       onClick={(_, { x, y }) => {
         const duration = window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 200
         void setCenter(x, y, { zoom: getZoom(), duration, interpolate: 'linear' })
@@ -202,7 +205,7 @@ function GraphControls({ focus, showMinimap, toggleMinimap, badges }: {
   badges: DiagramRect[]
 }) {
   const { t } = usePreferences()
-  const { zoomIn, zoomOut, fitView, fitBounds, getNodes, getNodesBounds, setCenter, getInternalNode, viewportInitialized } = useReactFlow<ResourceNode>()
+  const { zoomIn, zoomOut, fitView, fitBounds, getNodes, getNodesBounds, setCenter, getInternalNode, viewportInitialized } = useReactFlow<CanvasNode>()
   const measured = useStore((state) => {
     if (!state.width || !state.height || !state.nodeLookup.size) return false
     if (focus) return Boolean(state.nodeLookup.get(focus.id)?.measured.width)
@@ -246,8 +249,10 @@ function GraphControls({ focus, showMinimap, toggleMinimap, badges }: {
   )
 }
 
-export function Topology({ resources, today, mode, setMode, inspect, create, duplicateProject, duplicateResource, duplicateDisabled, focus, selectedId, positions, updatePositions, dragging, beginDrag, finishDrag, canUndo, canRedo, undo, redo, loadStarterTemplate }: {
+export function Topology({ resources, canvasNotes, changeNotes, today, mode, setMode, inspect, create, duplicateProject, duplicateResource, duplicateDisabled, focus, selectedId, positions, updatePositions, dragging, beginDrag, finishDrag, canUndo, canRedo, undo, redo, loadStarterTemplate }: {
   resources: Resource[]
+  canvasNotes: CanvasNote[]
+  changeNotes: (change: (notes: CanvasNote[]) => CanvasNote[]) => void
   today: string
   mode: GraphMode
   setMode: (mode: GraphMode) => void
@@ -288,20 +293,67 @@ export function Topology({ resources, today, mode, setMode, inspect, create, dup
   const exportMenu = useRef<HTMLDetailsElement>(null)
   const { nodes, edges: graphEdges } = useMemo(() => buildTopology(resources, today, t), [resources, today, t])
   const graphKey = nodes.map((node) => node.id).join(':')
+  const showCanvas = mode === 'graph' && (nodes.length > 0 || canvasNotes.length > 0)
+  const flow = useRef<ReactFlowInstance<CanvasNode> | null>(null)
+  const viewport = useRef<HTMLDivElement>(null)
+  const addNoteButton = useRef<HTMLButtonElement>(null)
+  const [focusNoteId, setFocusNoteId] = useState<string | null>(null)
+  // A dragged note is saved once, when the drag ends, so that it undoes in one step.
+  const [noteDrag, setNoteDrag] = useState<{ id: string; position: LayoutPosition } | null>(null)
+  const pendingNoteMove = useRef<typeof noteDrag>(null)
+  useEffect(() => { if (!pendingNoteMove.current) setNoteDrag(null) }, [canvasNotes])
+  const endDrag = useCallback(() => {
+    const move = pendingNoteMove.current
+    pendingNoteMove.current = null
+    if (move) changeNotes((notes) => updateNote(notes, move.id, () => move.position))
+    finishDrag()
+  }, [changeNotes, finishDrag])
+  const noteActions = useMemo<NoteActions>(() => ({
+    write: (id, text) => changeNotes((notes) => updateNote(notes, id, () => ({ text }))),
+    nudge: (id, dx, dy) => changeNotes((notes) => updateNote(notes, id, ({ x, y }) => ({ x: x + dx, y: y + dy }))),
+    remove: (id) => {
+      changeNotes((notes) => removeNote(notes, id))
+      addNoteButton.current?.focus()
+    },
+    focused: () => setFocusNoteId(null),
+  }), [changeNotes])
+  const noteNodes = useMemo<NoteNode[]>(() => canvasNotes.map((note) => ({
+    id: note.id,
+    type: 'note',
+    position: noteDrag?.id === note.id ? noteDrag.position : { x: note.x, y: note.y },
+    ...noteSize,
+    measured: noteSize,
+    connectable: false,
+    selectable: false,
+    // Its own buttons and text field take keyboard focus instead of the wrapper.
+    focusable: false,
+    data: { note, autoFocus: note.id === focusNoteId, actions: noteActions },
+  })), [canvasNotes, noteDrag, focusNoteId, noteActions])
+
+  function createNote() {
+    const id = crypto.randomUUID()
+    const bounds = viewport.current?.getBoundingClientRect()
+    const center = bounds && flow.current?.screenToFlowPosition({ x: bounds.x + bounds.width / 2, y: bounds.y + bounds.height / 2 })
+    const offset = (canvasNotes.length % 5) * 24
+    const x = Math.round((center ? center.x - noteSize.width / 2 : 0) + offset)
+    const y = Math.round((center ? center.y - noteSize.height / 2 : 0) + offset)
+    setFocusNoteId(id)
+    changeNotes((notes) => addNote(notes, { id, text: '', x, y }))
+  }
   useEffect(() => {
     if (mode !== 'graph') return
     // A cancelled pointer, lost window or replaced graph must close the gesture.
     // Preserve its last visible position as one undoable move.
-    window.addEventListener('pointercancel', finishDrag, true)
-    window.addEventListener('touchcancel', finishDrag, true)
-    window.addEventListener('blur', finishDrag)
+    window.addEventListener('pointercancel', endDrag, true)
+    window.addEventListener('touchcancel', endDrag, true)
+    window.addEventListener('blur', endDrag)
     return () => {
-      window.removeEventListener('pointercancel', finishDrag, true)
-      window.removeEventListener('touchcancel', finishDrag, true)
-      window.removeEventListener('blur', finishDrag)
-      finishDrag()
+      window.removeEventListener('pointercancel', endDrag, true)
+      window.removeEventListener('touchcancel', endDrag, true)
+      window.removeEventListener('blur', endDrag)
+      endDrag()
     }
-  }, [mode, graphKey, finishDrag])
+  }, [mode, graphKey, endDrag])
   useEffect(() => {
     if (selectedId) setDependencyAnchor(selectedId)
   }, [selectedId])
@@ -389,7 +441,7 @@ export function Topology({ resources, today, mode, setMode, inspect, create, dup
     updatePositions(() => next, true)
   }
 
-  function handleNodesChange(changes: NodeChange<ResourceNode>[]) {
+  function handleNodesChange(changes: NodeChange<CanvasNode>[]) {
     // React Flow's minimap reads dimensions from controlled nodes, not the DOM.
     // Key by node data so changes to connection handles trigger fresh measurements.
     const sizes = new Map(changes.filter((change) => change.type === 'dimensions').map(({ id, dimensions }) => [id, dimensions]))
@@ -400,7 +452,11 @@ export function Topology({ resources, today, mode, setMode, inspect, create, dup
     const next = new Map<string, LayoutPosition>()
     for (const change of changes) {
       if (change.type !== 'position' || !change.position) continue
-      next.set(change.id, snapToGridEnabled ? snapPosition(change.position) : change.position)
+      const position = snapToGridEnabled ? snapPosition(change.position) : change.position
+      if (canvasNotes.some((note) => note.id === change.id)) {
+        pendingNoteMove.current = { id: change.id, position }
+        setNoteDrag(pendingNoteMove.current)
+      } else next.set(change.id, position)
     }
     if (next.size === 0) return
     // Keyboard moves are discrete edits; only pointer drags are grouped until drag stop.
@@ -479,6 +535,7 @@ export function Topology({ resources, today, mode, setMode, inspect, create, dup
       <header className="panel-header topology-header">
         <div className="panel-heading"><Network size={17} aria-hidden /><h2 id="dependency-heading">{t('Dependency graph')}</h2><span className="panel-count mono">{t('{count} nodes', { count: nodes.length })} <span>·</span> {t('{count} links', { count: edges.length })}</span></div>
         <div className="topology-actions">
+          {mode === 'graph' && <button ref={addNoteButton} type="button" className="button" disabled={duplicateDisabled} onClick={createNote}><StickyNote size={14} aria-hidden />{t('Add note')}</button>}
           {nodes.length > 0 && mode === 'graph' && <>
             <div className="segmented" aria-label={t('Auto-layout')}>
               <button type="button" title={t('Auto-layout (top-to-bottom)')} aria-label={t('Auto-layout (top-to-bottom)')} disabled={duplicateDisabled || dragging} onClick={() => applyAutoLayout('TB')}><ArrowDown size={14} />TB</button>
@@ -581,7 +638,7 @@ export function Topology({ resources, today, mode, setMode, inspect, create, dup
           )
         })}
       </div>
-      {nodes.length === 0 && (
+      {nodes.length === 0 && !showCanvas && (
         <div className="graph-empty">
           <EmptyState icon={<Network size={25} />} title={t('Your topology starts here')}>
             <p>{t('Add a resource to begin mapping your infrastructure.')}</p>
@@ -592,14 +649,15 @@ export function Topology({ resources, today, mode, setMode, inspect, create, dup
           </EmptyState>
         </div>
       )}
-      {nodes.length > 0 && mode === 'graph' && (
-        <div className="graph-viewport">
+      {showCanvas && (
+        <div className="graph-viewport" ref={viewport}>
           <ReactFlowProvider key={graphKey}>
-            <ReactFlow<ResourceNode> nodes={selectedNodes} edges={positionedEdges} nodeTypes={nodeTypes} edgeTypes={edgeTypes}
+            <ReactFlow<CanvasNode> nodes={[...selectedNodes, ...noteNodes]} edges={positionedEdges} nodeTypes={nodeTypes} edgeTypes={edgeTypes}
               onNodesChange={handleNodesChange}
               onNodeDragStart={beginDrag}
-              onNodeDragStop={finishDrag}
-              onNodeClick={(_, node) => selectNode(node.data.resource)}
+              onNodeDragStop={endDrag}
+              onNodeClick={(_, node) => { if (node.type !== 'note') selectNode(node.data.resource) }}
+              onInit={(instance) => { flow.current = instance }}
               onPaneClick={clearDependencyFocus}
               onKeyDown={(event) => {
                 if (event.key !== 'Enter' && event.key !== ' ') return
