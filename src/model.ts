@@ -36,8 +36,19 @@ const edgeLabelsSchema = z.array(z.strictObject({
   targetId: idSchema,
   label: z.string().trim().min(1).max(edgeLabelLimit).regex(/^[^\u0000-\u001f\u007f]+$/),
 })).optional()
+export const costTagLimit = 24
+export const costTagCountLimit = 8
+const costTagsSchema = z.array(z.string().trim().min(1).max(costTagLimit).regex(/^[^\u0000-\u001f\u007f]+$/)).max(costTagCountLimit).optional()
+export const edgeStyles = ['solid', 'dashed'] as const
+export type EdgeStyle = (typeof edgeStyles)[number]
+const edgeStylesSchema = z.array(z.strictObject({
+  targetId: idSchema,
+  style: z.enum(edgeStyles),
+  flow: z.boolean().optional(),
+})).optional()
 const nodeStatusSchema = z.enum(nodeStatuses).optional()
-const commonFields = { id: idSchema, name: nameSchema, notes: notesSchema, edgeLabels: edgeLabelsSchema, nodeStatus: nodeStatusSchema }
+const eolDateSchema = dateSchema.optional()
+const commonFields = { id: idSchema, name: nameSchema, notes: notesSchema, edgeLabels: edgeLabelsSchema, edgeStyles: edgeStylesSchema, nodeStatus: nodeStatusSchema, costTags: costTagsSchema, eolDate: eolDateSchema }
 const linkIds = z.array(idSchema)
 const repositorySchema = z.string().trim().max(500).refine((value) => {
   if (!value) return true
@@ -115,6 +126,7 @@ const databaseSchema = z.strictObject({
   environment: z.enum(environments),
   status: z.enum(databaseStatuses),
   subscriptionIds: linkIds,
+  linkedIds: linkIds.optional(),
 })
 
 const subscriptionSchema = z.strictObject({
@@ -133,6 +145,7 @@ const serviceSchema = z.strictObject({
   environment: z.enum(environments),
   status: z.enum(databaseStatuses),
   subscriptionIds: linkIds,
+  linkedIds: linkIds.optional(),
   url: endpointSchema.optional(),
 }).transform((service) => {
   // Omit an unused endpoint so saved/exported records stay importable by
@@ -167,7 +180,10 @@ export const kindLabels = {
 export function outgoingTargets(resource: Resource): string[] {
   if (resource.kind === 'domain') return resource.projectId ? [resource.projectId] : []
   if (resource.kind === 'project') return [...resource.databaseIds, ...resource.serviceIds ?? [], ...resource.subscriptionIds]
-  return 'subscriptionIds' in resource ? resource.subscriptionIds : []
+  if (resource.kind === 'database' || resource.kind === 'service') {
+    return [...resource.linkedIds ?? [], ...resource.subscriptionIds]
+  }
+  return []
 }
 
 export function edgeLabel(resource: Resource, targetId: string) {
@@ -183,6 +199,41 @@ export function pruneEdgeLabels(resource: Resource): Resource {
   return result
 }
 
+/** Freeform cost tags typed as a comma separated list: trimmed, lowercased, without duplicates. */
+export function parseCostTags(value: string) {
+  const tags = value.split(',').map((tag) => tag.trim().toLowerCase()).filter(Boolean)
+  return [...new Set(tags)]
+}
+
+/** Drop an empty tag list so saved and exported records stay minimal. */
+export function pruneCostTags(resource: Resource): Resource {
+  if (resource.costTags?.length) return resource
+  const rest: Resource = { ...resource }
+  delete rest.costTags
+  return rest
+}
+
+export function edgeStyle(resource: Resource, targetId: string): { style: EdgeStyle; flow: boolean } {
+  const edge = resource.edgeStyles?.find((item) => item.targetId === targetId)
+  return { style: edge?.style ?? 'solid', flow: edge?.flow ?? false }
+}
+
+export function pruneEdgeStyles(resource: Resource): Resource {
+  if (!resource.edgeStyles) return resource
+  const targets = new Set(outgoingTargets(resource))
+  const edgeStyles = resource.edgeStyles.flatMap(({ targetId, style, flow }) => {
+    if (!targets.has(targetId) || (style === 'solid' && !flow)) return []
+    return [flow ? { targetId, style, flow: true } : { targetId, style }]
+  })
+  const result: Resource = { ...resource, edgeStyles }
+  if (!edgeStyles.length) delete result.edgeStyles
+  return result
+}
+
+// Notes sit beside resources, so costs, checks and diagram exports never count them.
+export const canvasNoteSchema = z.strictObject({ id: idSchema, text: notesSchema, x: z.number(), y: z.number() })
+export type CanvasNote = z.infer<typeof canvasNoteSchema>
+
 export const exportSchema = z.strictObject({
   // The producer name can change independently of the backup structure.
   format: z.string().regex(/^[a-z0-9-]{1,64}$/),
@@ -190,10 +241,15 @@ export const exportSchema = z.strictObject({
   exportedAt: z.iso.datetime(),
   currency: currencySchema.default(defaultCurrency),
   resources: z.array(resourceSchema),
-}).superRefine(({ resources }, context) => {
+  canvasNotes: z.array(canvasNoteSchema).optional(),
+}).superRefine(({ resources, canvasNotes }, context) => {
   const byId = new Map(resources.map((resource) => [resource.id, resource]))
   if (byId.size !== resources.length) {
     context.addIssue({ code: 'custom', path: ['resources'], message: 'Resource IDs must be unique.' })
+  }
+  const noteIds = canvasNotes?.map(({ id }) => id) ?? []
+  if (new Set(noteIds).size !== noteIds.length || noteIds.some((id) => byId.has(id))) {
+    context.addIssue({ code: 'custom', path: ['canvasNotes'], message: 'Note IDs must be unique.' })
   }
 
   resources.forEach((resource, index) => {
@@ -202,8 +258,13 @@ export const exportSchema = z.strictObject({
     if (new Set(labeled).size !== labeled.length || labeled.some((id) => !targets.has(id))) {
       context.addIssue({ code: 'custom', path: ['resources', index, 'edgeLabels'], message: 'Edge labels must reference distinct outgoing links.' })
     }
-    const checkLinks = (ids: string[], kind: ResourceKind, field: string) => {
-      if (new Set(ids).size !== ids.length || ids.some((id) => byId.get(id)?.kind !== kind)) {
+    const styled = resource.edgeStyles?.map(({ targetId }) => targetId) ?? []
+    if (new Set(styled).size !== styled.length || styled.some((id) => !targets.has(id))) {
+      context.addIssue({ code: 'custom', path: ['resources', index, 'edgeStyles'], message: 'Edge styles must reference distinct outgoing links.' })
+    }
+    const checkLinks = (ids: string[], kinds: ResourceKind | readonly ResourceKind[], field: string) => {
+      const expected: readonly ResourceKind[] = typeof kinds === 'string' ? [kinds] : kinds
+      if (new Set(ids).size !== ids.length || ids.some((id) => id === resource.id || !byId.get(id) || !expected.includes(byId.get(id)!.kind as ResourceKind))) {
         context.addIssue({ code: 'custom', path: ['resources', index, field], message: 'Links must reference distinct resources of the expected kind.' })
       }
     }
@@ -212,6 +273,9 @@ export const exportSchema = z.strictObject({
     if (resource.kind === 'project') {
       checkLinks(resource.databaseIds, 'database', 'databaseIds')
       checkLinks(resource.serviceIds ?? [], 'service', 'serviceIds')
+    }
+    if (resource.kind === 'database' || resource.kind === 'service') {
+      if (resource.linkedIds) checkLinks(resource.linkedIds, ['database', 'service'], 'linkedIds')
     }
     if ('subscriptionIds' in resource) {
       checkLinks(resource.subscriptionIds, 'subscription', 'subscriptionIds')
@@ -255,6 +319,18 @@ export function expiryStatus(date: string, today: string, type: RenewalEvent['ty
   if (days <= 3) return 'Critical'
   if (days <= (type === 'ssl' ? reminderDays.ssl : 14)) return 'Expiring soon'
   return 'Healthy'
+}
+
+/** Days before an end-of-life date that the node starts warning. */
+export const eolWarningDays = 90
+export type EolState = 'soon' | 'expired'
+
+/** Pure client-side date comparison: it reads no clock and makes no request. */
+export function eolState(eolDate: string | undefined, today: string): EolState | null {
+  if (!eolDate) return null
+  const days = daysUntil(eolDate, today)
+  if (days < 0) return 'expired'
+  return days <= eolWarningDays ? 'soon' : null
 }
 
 export function getStatus(resource: Resource, today: string): Status {

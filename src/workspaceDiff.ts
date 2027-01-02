@@ -12,7 +12,7 @@ export type WorkspaceDiff = {
 }
 
 // Links and their labels are compared as connections. A project's save time says nothing on its own.
-const skipped = new Set(['id', 'kind', 'projectId', 'databaseIds', 'serviceIds', 'subscriptionIds', 'edgeLabels', 'updatedAt'])
+const skipped = new Set(['id', 'kind', 'projectId', 'databaseIds', 'serviceIds', 'subscriptionIds', 'linkedIds', 'edgeLabels', 'updatedAt'])
 
 function changedFields(before: Resource, after: Resource): FieldChange[] {
   const left = before as Record<string, unknown>, right = after as Record<string, unknown>

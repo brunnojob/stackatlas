@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { canExportPng, defaultExportPadding, exportPadding, makeTopologyMermaid, makeTopologySvg, placeEdgeBadge, maxExportPadding, type ExportNode, type MermaidNode } from '../src/topologyExport'
+import { canExportPng, defaultExportPadding, exportPadding, makeTopologyDot, makeTopologyMermaid, makeTopologyPlantUml, makeTopologySvg, placeEdgeBadge, maxExportPadding, type ExportNode, type MermaidNode } from '../src/topologyExport'
 import { autoLayout, withPositions } from '../src/layout'
 
 const palette = {
@@ -157,6 +157,134 @@ test('Mermaid includes optional edge labels without breaking the pipe delimiter'
   const result = makeTopologyMermaid(nodes, [{ source: 'app', target: 'db', label: 'SQL (TLS) | "quoted" <tag>' }])
   assert.match(result!, /n0 -->\|"SQL \(TLS\) #124; #34;quoted#34; #60;tag#62;"\| n1/)
   assert.match(makeTopologyMermaid(nodes, [{ source: 'app', target: 'db' }])!, /n0 --> n1/)
+})
+
+test('PlantUML export groups components by kind and labels the arrows', () => {
+  const result = makeTopologyPlantUml([
+    mermaidNode('site', 'domain', 'example.com'),
+    mermaidNode('app', 'project', 'Web App'),
+    mermaidNode('db', 'database', 'Main DB'),
+  ], [
+    { source: 'site', target: 'app' },
+    { source: 'app', target: 'db', label: 'SQL (TLS)' },
+  ])
+  assert.equal(result, [
+    '@startuml',
+    'package "Domains" {',
+    '  component "example.com" as c0',
+    '}',
+    'package "Projects" {',
+    '  component "Web App" as c1',
+    '}',
+    'package "Databases" {',
+    '  component "Main DB" as c2',
+    '}',
+    '  c0 --> c1',
+    '  c1 --> c2 : SQL (TLS)',
+    '@enduml',
+    '',
+  ].join('\n'))
+})
+
+test('PlantUML export quotes labels safely and never emits raw resource ids', () => {
+  const result = makeTopologyPlantUml([
+    mermaidNode('end', 'project', 'A "quoted" [app]; <b> & more'),
+    mermaidNode('@enduml', 'service', 'Worker\nAPI'),
+  ], [{ source: 'end', target: '@enduml', label: 'HTTP\r\n"raw"' }])
+  assert.ok(result)
+  assert.match(result, /^@startuml\n/)
+  assert.match(result, /component "A 'quoted' \[app\]; <b> & more" as c0/)
+  assert.match(result, /component "Worker API" as c1/)
+  assert.match(result, /c0 --> c1 : HTTP 'raw'/)
+  assert.equal((result.match(/@enduml/g) ?? []).length, 1)
+  assert.ok(!result.includes('as end') && !result.includes('as @enduml'))
+})
+
+test('PlantUML export drops unknown and duplicate edges and duplicate nodes', () => {
+  const result = makeTopologyPlantUml([
+    mermaidNode('app', 'project', 'Web App'),
+    mermaidNode('app', 'project', 'Duplicate'),
+    mermaidNode('db', 'database', 'Main DB'),
+  ], [
+    { source: 'app', target: 'db' },
+    { source: 'app', target: 'db' },
+    { source: 'app', target: 'missing' },
+    { source: 'missing', target: 'db' },
+  ])
+  assert.ok(result)
+  assert.equal((result.match(/-->/g) ?? []).length, 1)
+  assert.ok(!result.includes('Duplicate'))
+  assert.equal(makeTopologyPlantUml([], []), null)
+})
+
+test('DOT export writes a digraph with node labels and directed edges', () => {
+  const result = makeTopologyDot([
+    mermaidNode('site', 'domain', 'example.com'),
+    mermaidNode('app', 'project', 'Web App'),
+    mermaidNode('db', 'database', 'Main DB'),
+  ], [
+    { source: 'site', target: 'app' },
+    { source: 'app', target: 'db', label: 'SQL' },
+  ])
+  assert.equal(result, [
+    'digraph StackAtlas {',
+    '  n0 [label="example.com"];',
+    '  n1 [label="Web App"];',
+    '  n2 [label="Main DB"];',
+    '  n0 -> n1;',
+    '  n1 -> n2 [label="SQL"];',
+    '}',
+    '',
+  ].join('\n'))
+})
+
+test('DOT export escapes quotes, backslashes and control characters', () => {
+  const result = makeTopologyDot([
+    mermaidNode('end', 'project', 'A "quoted" \\ app\nAPI'),
+    mermaidNode('graph', 'service', 'Worker\tPool'),
+  ], [{ source: 'end', target: 'graph', label: 'gRPC "TLS" \\ v2' }])
+  assert.ok(result)
+  assert.match(result, /n0 \[label="A \\"quoted\\" \\\\ app API"\];/)
+  assert.match(result, /n1 \[label="Worker Pool"\];/)
+  assert.match(result, /n0 -> n1 \[label="gRPC \\"TLS\\" \\\\ v2"\];/)
+  assert.ok(!result.includes('end[') && !result.includes('graph['))
+})
+
+test('DOT export drops unknown and duplicate edges and duplicate nodes', () => {
+  const result = makeTopologyDot([
+    mermaidNode('app', 'project', 'Web App'),
+    mermaidNode('app', 'project', 'Duplicate'),
+    mermaidNode('db', 'database', 'Main DB'),
+  ], [
+    { source: 'app', target: 'db' },
+    { source: 'app', target: 'db' },
+    { source: 'app', target: 'missing' },
+    { source: 'missing', target: 'db' },
+  ])
+  assert.ok(result)
+  assert.equal((result.match(/->/g) ?? []).length, 1)
+  assert.ok(!result.includes('Duplicate'))
+  assert.ok(!result.includes('missing'))
+})
+
+test('DOT export returns null for an empty graph', () => {
+  assert.equal(makeTopologyDot([], []), null)
+})
+
+test('SVG export marks dashed and flowing edges while default edges stay solid', () => {
+  const nodes = [node('a', 0, 0), node('b', 240, 0)]
+  const result = makeTopologySvg(nodes, [
+    { source: 'a', target: 'b', style: 'dashed' },
+    { source: 'a', target: 'b', style: 'solid', flow: true },
+  ], palette)
+  assert.ok(result)
+  assert.equal((result.svg.match(/stroke-dasharray="6 4"/g) ?? []).length, 1)
+  assert.match(result.svg, /class="edge-flow"[^>]*stroke-dasharray="2 7"/)
+  assert.match(result.svg, /prefers-reduced-motion:reduce/)
+  const plain = makeTopologySvg(nodes, [{ source: 'a', target: 'b' }], palette)
+  assert.ok(plain)
+  assert.ok(!plain.svg.includes('edge-flow'))
+  assert.ok(!plain.svg.includes('stroke-dasharray'))
 })
 
 test('SVG export shows a safe edge label so PNG snapshots inherit it', () => {

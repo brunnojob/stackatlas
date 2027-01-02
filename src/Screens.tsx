@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { ArrowRight, Bell, CalendarDays, CircleDollarSign, Clock3, Database, Download, Layers3, LockKeyhole, Plus } from 'lucide-react'
 import { byRecentActivity, currencies, daysUntil, expiryStatus, getStatus, isRenewal, kindLabels, renewalDate, renewalEvents, type Currency, type Renewal, type RenewalEvent, type Resource, type ResourceKind } from './model'
 import { exportAllRenewals, exportReminder, exportRenewalsCsv } from './files'
-import { recurringCosts } from './costs'
+import { costsByTag, recurringCosts } from './costs'
 import { RenewalOutlook } from './RenewalOutlook'
 import { CostWhatIf } from './CostWhatIf'
 import { demoText } from './demo'
@@ -139,6 +139,7 @@ export function Renewals({ resources, today, inspect, create, notifications, ena
       <RenewalOutlook entries={allEntries} today={today} inspect={inspect} annual={costs.annual}
         cap={monthlyCap} save={changeMonthlyCap} disabled={currencyDisabled} />
       {costs.annual > 0 && <>
+        <CostByTag resources={resources} />
         <CostBreakdown costs={costs} />
         <button type="button" className="button what-if-toggle" aria-expanded={showWhatIf} aria-controls={showWhatIf ? 'cost-what-if' : undefined} onClick={() => setShowWhatIf(!showWhatIf)}>
           <CircleDollarSign size={15} aria-hidden />{t('Cost breakdown & what-if')}
@@ -156,6 +157,33 @@ export function Renewals({ resources, today, inspect, create, notifications, ena
       </div>
       {(['domain', 'subscription'] as const).map((kind) => <RenewalTable key={kind} kind={kind} entries={entries.filter((item) => item.kind === kind)} today={today} inspect={inspect} create={create} />)}
     </>
+  )
+}
+
+/** Compact cost-by-tag bar. Tags are freeform strings, so they are never translated as-is. */
+function CostByTag({ resources }: { resources: Resource[] }) {
+  const { t, money } = usePreferences()
+  const tags = costsByTag(resources)
+  if (!tags.length) return null
+  const total = tags.reduce((sum, item) => sum + item.annual, 0)
+  const label = (tag: string | null) => tag === null ? t('Untagged') : displayChoice(tag, t)
+  return (
+    <div className="panel cost-tags">
+      <h2>{t('Recurring costs by tag')}</h2>
+      <div className="cost-tag-bar" role="img" aria-label={t('Recurring costs by tag')}>
+        {tags.map(({ tag, annual }) => (
+          <span key={tag ?? 'untagged'} className="cost-tag-segment" data-tag={tag ?? undefined} title={`${label(tag)} · ${money(annual)}`}
+            style={{ width: `${total > 0 ? annual / total * 100 : 0}%` }} />
+        ))}
+      </div>
+      <ul className="cost-tag-list">{tags.map(({ tag, annual }) => (
+        <li key={tag ?? 'untagged'} data-tag={tag ?? undefined}>
+          <span className="cost-tag-name">{label(tag)}</span>
+          <strong className="mono">{money(annual)}</strong>
+        </li>
+      ))}</ul>
+      <p>{t('Add cost tags to a domain or subscription to split its cost by environment or client. Bills with several tags split their cost evenly.')}</p>
+    </div>
   )
 }
 

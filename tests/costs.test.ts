@@ -1,7 +1,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { billsByCost, monthlyBudget, recurringCosts, renewalSpikes, renewalsWithin } from '../src/costs'
-import { budgetCapSchema, type Database, type Domain, type Subscription } from '../src/model'
+import { billsByCost, costsByTag, monthlyBudget, recurringCosts, renewalSpikes, renewalsWithin } from '../src/costs'
+import { budgetCapSchema, parseCostTags, pruneCostTags, resourceSchema, type Database, type Domain, type Subscription } from '../src/model'
+import { readBackupFile } from '../src/files'
 
 const domain: Domain = {
   kind: 'domain', id: 'web', name: 'example.org', notes: '', registrar: 'Example',
@@ -94,6 +95,52 @@ test('missing, invalid or zero caps have no budget indicator', () => {
   for (const cap of [undefined, 0, -5, NaN, Infinity, 0.001]) {
     assert.equal(monthlyBudget(120, cap), undefined)
   }
+})
+
+test('rolls recurring costs up by tag, keeping untagged bills apart', () => {
+  const tagged = [
+    { ...domain, costTags: ['prod'] },
+    { ...plan, costTags: ['prod'] },
+    { ...plan, id: 'cloud', provider: 'Fly.io', cycle: 'Annual' as const, amount: 120, costTags: ['client-billed'] },
+    { ...plan, id: 'free', name: 'Free', amount: 0, costTags: ['prod'] },
+    { ...plan, id: 'other', name: 'SES', provider: 'AWS', amount: 2 },
+  ]
+  const tags = costsByTag(tagged)
+  assert.deepEqual(tags.map(({ tag }) => tag), ['prod', 'client-billed', null])
+  assert.equal(tags.find((item) => item.tag === 'prod')?.annual, 132)
+  assert.equal(tags.find((item) => item.tag === 'client-billed')?.annual, 120)
+  assert.equal(tags.find((item) => item.tag === null)?.annual, 24)
+  assert.equal(tags.reduce((sum, item) => sum + item.annual, 0), recurringCosts(tagged).annual)
+})
+
+test('a bill with several tags splits its cost evenly between them', () => {
+  const shared: Subscription = { ...plan, id: 'shared', cycle: 'Annual', amount: 120, costTags: ['prod', 'staging'] }
+  const tags = costsByTag([shared, { ...domain, costTags: ['staging'] }])
+  assert.deepEqual(tags, [
+    { tag: 'staging', annual: 75 },
+    { tag: 'prod', annual: 60 },
+  ])
+  assert.equal(costsByTag([]).length, 0)
+  assert.equal(costsByTag([{ ...domain, annualCost: 0, costTags: ['prod'] }]).length, 0)
+})
+
+test('cost tags are trimmed, lowercased, deduplicated, and rejected when invalid', () => {
+  assert.deepEqual(parseCostTags(' Prod , staging,prod ,, '), ['prod', 'staging'])
+  assert.deepEqual(resourceSchema.parse({ ...domain, costTags: ['prod', 'client-billed'] }).costTags, ['prod', 'client-billed'])
+  assert.equal(resourceSchema.safeParse({ ...domain, costTags: ['   '] }).success, false)
+  assert.equal(resourceSchema.safeParse({ ...domain, costTags: ['x'.repeat(25)] }).success, false)
+  assert.equal(resourceSchema.safeParse({ ...domain, costTags: Array.from({ length: 9 }, (_, index) => `tag-${index}`) }).success, false)
+  assert.equal('costTags' in pruneCostTags({ ...domain, costTags: [] }), false)
+  assert.deepEqual(pruneCostTags({ ...domain, costTags: ['prod'] }).costTags, ['prod'])
+})
+
+test('cost tags survive a workspace JSON backup round-trip', async () => {
+  const resources = [{ ...domain, costTags: ['prod'] }, { ...plan, costTags: ['prod', 'client-billed'] }]
+  const json = JSON.stringify({
+    format: 'stackatlas', version: 1, exportedAt: '2026-12-30T12:00:00.000Z', currency: 'USD', resources,
+  })
+  const backup = await readBackupFile(new File([json], 'workspace.json', { type: 'application/json' }))
+  assert.deepEqual(backup.resources.map((item) => item.costTags), [['prod'], ['prod', 'client-billed']])
 })
 
 test('only positive caps in whole cents or an unset preference can be saved', () => {

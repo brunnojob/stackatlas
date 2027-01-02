@@ -41,6 +41,26 @@ export function recurringCosts(resources: readonly Resource[]) {
   return { ...costs, annual: costs.domains + costs.databases + costs.hosting + costs.other }
 }
 
+/** What a tag costs per year, whatever the billing cycle. `tag` is null for untagged bills. */
+export type TagCost = { tag: string | null; annual: number }
+
+/**
+ * Annual cost per node tag, most expensive first. Bills are counted once, and a
+ * bill carrying several tags splits its cost evenly between them, so the tags
+ * always add up to the annual total.
+ */
+export function costsByTag(resources: readonly Resource[]): TagCost[] {
+  const totals = new Map<string | null, number>()
+
+  for (const item of billsByCost(resources)) {
+    const tags = item.costTags?.length ? item.costTags : [null]
+    for (const tag of tags) totals.set(tag, (totals.get(tag) ?? 0) + annualCost(item) / tags.length)
+  }
+
+  return [...totals].map(([tag, annual]) => ({ tag, annual }))
+    .sort((a, b) => b.annual - a.annual || (a.tag ?? '').localeCompare(b.tag ?? ''))
+}
+
 /** The next recorded charge for each renewal, including both ends of the window. */
 export function renewalsWithin(entries: readonly Renewal[], today: string, days: number) {
   return entries.filter(item => {

@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { makeDemo } from '../src/demo'
 import { makeTranslator } from '../src/i18n'
-import type { Database, Domain, Project, Resource, Subscription } from '../src/model'
+import type { Database, Domain, Project, Resource, Service, Subscription } from '../src/model'
 import { compareWorkspaces } from '../src/workspaceDiff'
 
 const project: Project = {
@@ -45,6 +45,20 @@ test('reports link changes as connections instead of resource edits', () => {
   assert.deepEqual(moved.modified, [])
   assert.deepEqual(moved.connections.added.map(({ id }) => id), ['app:plan'])
   assert.deepEqual(moved.connections.removed, [{ id: 'app:db', from: 'App', to: 'main', before: 'SQL' }])
+})
+
+test('reports linked resource changes as connections', () => {
+  const service: Service = {
+    kind: 'service', id: 'api', name: 'API', notes: '', status: 'Healthy', serviceType: 'API',
+    environment: 'Prod', subscriptionIds: [],
+  }
+  const linked: Service = { ...service, linkedIds: ['db'], edgeLabels: [{ targetId: 'db', label: 'SQL' }] }
+  const added = compare([service, database], [linked, database])
+  assert.deepEqual(added.modified, [])
+  assert.deepEqual(added.connections.added, [{ id: 'api:db', from: 'API', to: 'main', after: 'SQL' }])
+  const removed = compare([linked, database], [service, database])
+  assert.deepEqual(removed.modified, [])
+  assert.deepEqual(removed.connections.removed, [{ id: 'api:db', from: 'API', to: 'main', before: 'SQL' }])
 })
 
 test('an ID reused for another kind is a removal and an addition', () => {

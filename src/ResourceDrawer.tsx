@@ -4,13 +4,16 @@ import { exportReminder } from './files'
 import { displayChoice, displayError } from './i18n'
 import { hasSensitiveUrlName, inferNodeFromUrl, type InferredNode } from './inferNodeFromUrl'
 import { usePreferences } from './preferences'
-import { contextLimit, cycles, databaseStatuses, edgeLabel, edgeLabelLimit, outgoingTargets, pruneEdgeLabels, engines, environments, getStatus, isRenewal, kindLabels, makeResource, nodeStatuses, nodeStatusLabels, projectLinks, projectStatuses, resourceKinds, resourceSchema, serviceTypes, type Currency, type NodeStatus, type Project, type Resource, type ResourceKind } from './model'
+import { contextLimit, costTagCountLimit, costTagLimit, cycles, databaseStatuses, edgeLabel, edgeLabelLimit, edgeStyle, outgoingTargets, parseCostTags, pruneCostTags, pruneEdgeLabels, pruneEdgeStyles, engines, environments, getStatus, isRenewal, kindLabels, nodeStatuses, nodeStatusLabels, projectLinks, projectStatuses, resourceKinds, resourceSchema, serviceTypes, type Currency, type EdgeStyle, type NodeStatus, type Project, type Resource, type ResourceKind } from './model'
+import { hasKindSpecificData, switchResourceKind } from './kindSwitch'
 import { Badge, CloseButton, Field, KindIcon, Modal, kindIcons } from './ui'
 import { demoText } from './demo'
 import { LastTouched } from './ProjectContext'
 import { formatArchitecture, type ArchitectureFormat } from './architecture'
 import { EndpointHealth } from './EndpointHealth'
 import { DomainFields } from './DomainFields'
+import { SecretWarning } from './SecretWarning'
+import { redactSecrets, scanResources } from './secretScan'
 
 function Choices({ options, value, onChange, 'aria-labelledby': labelledBy }: { options: readonly string[]; value: string; onChange: (value: string) => void; 'aria-labelledby'?: string }) {
   const { t } = usePreferences()
@@ -54,6 +57,7 @@ export function ResourceDrawer({ resource, existing, resources, today, now, clos
   const { t, language, currency } = usePreferences()
   const [editCurrency] = useState(currency)
   const [draft, setDraft] = useState(resource)
+  const [tagText, setTagText] = useState((resource.costTags ?? []).join(', '))
   const [confirmApply, setConfirmApply] = useState(false)
   const [error, setError] = useState('')
   const [working, setWorking] = useState(false)
@@ -78,45 +82,8 @@ export function ResourceDrawer({ resource, existing, resources, today, now, clos
   const closeIfIdle = () => { if (!working) close() }
   const inferred = !existing ? inferNodeFromUrl(draft.name) : null
 
-  function switchKind(nextKind: ResourceKind, current: Resource): Resource {
-    if (current.kind === nextKind) return current
-    const fresh = makeResource(nextKind, today)
-    const base = { ...fresh, id: current.id, name: current.name, notes: current.notes, ...(current.nodeStatus ? { nodeStatus: current.nodeStatus } : {}) }
-    if ('subscriptionIds' in current && 'subscriptionIds' in base) {
-      base.subscriptionIds = current.subscriptionIds
-    }
-    if ('environment' in current && 'environment' in base) {
-      base.environment = current.environment
-    }
-    return base
-  }
-
-  function hasEnteredKindSpecificData(current: Resource, targetKind: ResourceKind): boolean {
-    if (current.kind === targetKind) return false
-    const preservesSubscriptions = targetKind === 'project' || targetKind === 'database' || targetKind === 'service'
-    switch (current.kind) {
-      case 'project':
-        return Boolean(
-          current.nextSteps.trim()
-          || current.pauseReason?.trim()
-          || current.stack.trim()
-          || current.repository.trim()
-          || current.databaseIds.length
-          || current.serviceIds?.length
-          || (current.subscriptionIds.length && !preservesSubscriptions),
-        )
-      case 'domain':
-        return Boolean(current.registrar?.trim() || current.nameservers?.length || current.sslExpiresOn || current.annualCost > 0 || current.projectId !== null)
-      case 'database':
-      case 'service':
-        return Boolean(current.subscriptionIds.length && !preservesSubscriptions)
-      case 'subscription':
-        return Boolean(current.provider.trim() || current.amount > 0)
-    }
-  }
-
   function applyInferred(match: InferredNode, current: Resource): Resource {
-    const base = switchKind(match.resourceKind, { ...current, name: match.normalizedName })
+    const base = switchResourceKind({ ...current, name: match.normalizedName }, match.resourceKind, today)
     switch (base.kind) {
       case 'database':
         return { ...base, engine: match.engine ?? base.engine, environment: match.environment ?? base.environment }
@@ -138,11 +105,11 @@ export function ResourceDrawer({ resource, existing, resources, today, now, clos
 
   function handleCategoryChange(nextKind: ResourceKind) {
     setConfirmApply(false)
-    setDraft((current) => switchKind(nextKind, current))
+    setDraft((current) => switchResourceKind(current, nextKind, today))
   }
 
   function handleApplySuggestion(match: InferredNode) {
-    if (hasEnteredKindSpecificData(draft, match.resourceKind) && !confirmApply) {
+    if (hasKindSpecificData(draft, match.resourceKind) && !confirmApply) {
       setConfirmApply(true)
       return
     }
@@ -178,6 +145,15 @@ export function ResourceDrawer({ resource, existing, resources, today, now, clos
     setDraft({ ...draft, edgeLabels })
   }
 
+  function editEdgeStyle(targetId: string, update: { style?: EdgeStyle; flow?: boolean }) {
+    const next = { ...edgeStyle(draft, targetId), ...update }
+    const edgeStyles = (draft.edgeStyles ?? []).filter((edge) => edge.targetId !== targetId)
+    if (next.style !== 'solid' || next.flow) {
+      edgeStyles.push({ targetId, style: next.style, ...(next.flow ? { flow: true } : {}) })
+    }
+    setDraft({ ...draft, edgeStyles })
+  }
+
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     if (working) return
@@ -185,7 +161,7 @@ export function ResourceDrawer({ resource, existing, resources, today, now, clos
       setError(t('Remove credentials, query parameters and fragments from the resource name before saving.'))
       return
     }
-    const cleaned = pruneEdgeLabels(draft)
+    const cleaned = pruneCostTags(pruneEdgeStyles(pruneEdgeLabels(draft)))
     const result = resourceSchema.safeParse(cleaned.kind === 'domain' ? { ...cleaned, name: cleaned.name.trim().toLowerCase() } : cleaned)
     if (!result.success) {
       const issue = result.error.issues[0]
@@ -197,7 +173,7 @@ export function ResourceDrawer({ resource, existing, resources, today, now, clos
         nextSteps: 'Next step', pauseReason: 'Pause reason', databaseIds: 'Linked databases', serviceIds: 'Linked services', subscriptionIds: 'Linked subscriptions',
         engine: 'Engine', environment: 'Environment', provider: 'Provider', cycle: 'Billing cycle',
         amount: 'Amount ({currency})', billsOn: 'Next billing date', notes: 'Notes', serviceType: 'Service type',
-        url: 'Endpoint URL', edgeLabels: 'Connection labels', nodeStatus: 'Node status',
+        url: 'Endpoint URL', edgeLabels: 'Connection labels', edgeStyles: 'Connection styles', nodeStatus: 'Node status', costTags: 'Cost tags', eolDate: 'EOL date',
       } as const
       const field = labels[String(issue.path[0]) as keyof typeof labels] ?? 'Resource'
       setError(t('Invalid value at {field}. {detail}', {
@@ -235,6 +211,7 @@ export function ResourceDrawer({ resource, existing, resources, today, now, clos
       <form className="drawer-form" noValidate onSubmit={submit}>
         <div className="drawer-body">
           {error && <p role="alert" className="form-error">{error}</p>}
+          <SecretWarning findings={scanResources([draft])} onRedact={() => setDraft({ ...draft, notes: redactSecrets(draft.notes) })} />
           {existing && <EndpointHealth resource={draft} />}
           <fieldset className="form-fields" disabled={working}>
             {draft.kind === 'project' && <>
@@ -319,10 +296,22 @@ export function ResourceDrawer({ resource, existing, resources, today, now, clos
               <Field label={t('Next billing date')}><input required type="date" value={draft.billsOn} onChange={(event) => setDraft({ ...draft, billsOn: event.target.value })} /></Field>
             </>}
             {labeledTargets.length > 0 && <fieldset className="link-field">
-              <legend>{t('Connection labels')}</legend>
-              {labeledTargets.map((target) => <Field key={target.id} label={t('Label for {name}', { name: target.name })}>
-                <input maxLength={edgeLabelLimit} value={edgeLabel(draft, target.id) ?? ''} placeholder="HTTP, gRPC, TCP, SQL" onChange={(event) => editEdgeLabel(target.id, event.target.value)} />
-              </Field>)}
+              <legend>{t('Connections')}</legend>
+              {labeledTargets.map((target) => {
+                const appearance = edgeStyle(draft, target.id)
+                return <div key={target.id} className="connection-fields">
+                  <Field label={t('Label for {name}', { name: target.name })}>
+                    <input maxLength={edgeLabelLimit} value={edgeLabel(draft, target.id) ?? ''} placeholder="HTTP, gRPC, TCP, SQL" onChange={(event) => editEdgeLabel(target.id, event.target.value)} />
+                  </Field>
+                  <Field label={t('Style for {name}', { name: target.name })}>
+                    <select value={appearance.style} onChange={(event) => editEdgeStyle(target.id, { style: event.target.value as EdgeStyle })}>
+                      <option value="solid">{t('Solid (sync)')}</option>
+                      <option value="dashed">{t('Dashed (async / planned)')}</option>
+                    </select>
+                  </Field>
+                  <label className="checkbox-row"><input type="checkbox" checked={appearance.flow} onChange={(event) => editEdgeStyle(target.id, { flow: event.target.checked })} />{t('Flow indicator')}</label>
+                </div>
+              })}
             </fieldset>}
             <Field label={t('Node status')}>
               <select
@@ -343,6 +332,33 @@ export function ResourceDrawer({ resource, existing, resources, today, now, clos
                   <option key={option} value={option}>{t(nodeStatusLabels[option])}</option>
                 ))}
               </select>
+            </Field>
+            {(draft.kind === 'database' || draft.kind === 'service') && <Field label={t('EOL date')}>
+              <input
+                type="date"
+                value={draft.eolDate ?? ''}
+                onChange={(event) => {
+                  const value = event.target.value
+                  if (!value) {
+                    const next = { ...draft }
+                    delete next.eolDate
+                    setDraft(next)
+                  } else {
+                    setDraft({ ...draft, eolDate: value })
+                  }
+                }}
+              />
+            </Field>}
+            <Field label={t('Cost tags')}>
+              <input
+                maxLength={costTagCountLimit * (costTagLimit + 2)}
+                value={tagText}
+                placeholder={t('prod, staging, client-billed')}
+                onChange={(event) => {
+                  setTagText(event.target.value)
+                  setDraft({ ...draft, costTags: parseCostTags(event.target.value) })
+                }}
+              />
             </Field>
             <Field label={t('Notes')}><textarea maxLength={contextLimit} value={demoText(draft.id, draft.notes, t)} onChange={(event) => setDraft({ ...draft, notes: event.target.value })} rows={3} placeholder={draft.kind === 'database' || draft.kind === 'service' ? t('Organizational metadata only. Leave out credentials.') : undefined} /></Field>
           </fieldset>

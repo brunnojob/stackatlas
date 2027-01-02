@@ -1,6 +1,7 @@
-import { isRenewal, type Currency, type Resource } from './model'
+import { mergeNotes } from './canvasNotes'
+import { isRenewal, outgoingTargets, type CanvasNote, type Currency, type Resource } from './model'
 
-export type Backup = { resources: Resource[]; currency: Currency }
+export type Backup = { resources: Resource[]; currency: Currency; canvasNotes?: CanvasNote[] }
 
 export function mergeBackup(current: Backup, backup: Backup) {
   const merged = new Map(current.resources.map((item) => [item.id, item]))
@@ -15,22 +16,21 @@ export function mergeBackup(current: Backup, backup: Backup) {
     if (local && local.kind !== item.kind) return 'Cannot merge different resource types with the same ID.'
     merged.set(item.id, item)
   }
+  const canvasNotes = mergeNotes(current.canvasNotes, backup.canvasNotes)
+  if (canvasNotes.some((note) => merged.has(note.id))) {
+    return 'Cannot merge a canvas note and a resource with the same ID.'
+  }
   return {
     resources: [...merged.values()],
     currency: importedCosts || !current.resources.length ? backup.currency : current.currency,
+    ...(canvasNotes.length ? { canvasNotes } : {}),
   }
 }
 
 function links(resources: Resource[]) {
   const result = new Set<string>()
   for (const item of resources) {
-    const add = (target: string) => result.add(`${item.id}:${target}`)
-    if (item.kind === 'domain' && item.projectId) add(item.projectId)
-    if (item.kind === 'project') {
-      item.databaseIds.forEach(add)
-      item.serviceIds?.forEach(add)
-    }
-    if ('subscriptionIds' in item) item.subscriptionIds.forEach(add)
+    for (const target of outgoingTargets(item)) result.add(`${item.id}:${target}`)
   }
   return result
 }
