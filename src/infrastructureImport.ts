@@ -82,6 +82,31 @@ export function parseTerraformState(text: string): NodeSpec[] {
   return nodes
 }
 
+/** Return the index after the string opened at `start`. A `"` inside `${…}` or `%{…}` does not close it; `$${` and `%%{` are literal. A newline ends the innermost string, and the end of text ends the scan. Iterative, so nesting depth cannot overflow the stack. */
+function skipHclString(text: string, start: number): number {
+  // One entry per open context: -1 is a string, any other value counts the unclosed `{` of an interpolation.
+  const stack = [-1]
+  let i = start + 1
+  while (i < text.length) {
+    const top = stack.length - 1
+    const char = text[i]
+    if (stack[top] === -1) {
+      if (char === '\\') i += 2
+      else if (text.startsWith('$${', i) || text.startsWith('%%{', i)) i += 3
+      else if ((char === '$' || char === '%') && text[i + 1] === '{') { stack.push(0); i += 2 }
+      else if (char === '"' || char === '\n') {
+        stack.pop()
+        if (char === '"') i++
+        if (!stack.length) return i
+      } else i++
+    } else if (char === '"') { stack.push(-1); i++ }
+    else if (char === '{') { stack[top]++; i++ }
+    else if (char === '}') { if (stack[top] === 0) stack.pop(); else stack[top]--; i++ }
+    else i++
+  }
+  return text.length
+}
+
 /** Read top-level `resource "type" "label" {` headers only. Bodies, values, comments, strings and heredocs are skipped, never copied. */
 export function parseTerraformHcl(text: string): NodeSpec[] {
   if (new TextEncoder().encode(text).byteLength > infrastructureFileLimit) throw new InfrastructureImportError('file-size')
@@ -98,8 +123,7 @@ export function parseTerraformHcl(text: string): NodeSpec[] {
       const end = text.indexOf('*/', i + 2)
       i = end < 0 ? text.length : end + 2
     } else if (char === '"') {
-      for (i++; i < text.length && text[i] !== '"' && text[i] !== '\n'; i++) if (text[i] === '\\') i++
-      i++
+      i = skipHclString(text, i)
     } else if (text.startsWith('<<', i) && /^<<-?([A-Za-z_][\w-]*)[ \t]*\r?\n/.test(text.slice(i, i + 200))) {
       const [opening, tag] = /^<<-?([A-Za-z_][\w-]*)[ \t]*\r?\n/.exec(text.slice(i, i + 200))!
       const end = new RegExp(`^[ \\t]*${tag}[ \\t]*\\r?$`, 'm').exec(text.slice(i + opening.length))

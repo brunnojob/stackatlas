@@ -643,3 +643,60 @@ test('Terraform HCL import rejects files without supported resources and over th
   assert.throws(() => parseTerraformHcl('ž'.repeat(infrastructureFileLimit / 2 + 1)), { code: 'file-size' })
   assert.throws(() => parseTerraformHcl(Array.from({ length: 101 }, (_, index) => `resource "aws_db_instance" "db${index}" {}`).join('\n')), { code: 'node-limit' })
 })
+
+test('Terraform HCL import follows string interpolation and literal escapes', () => {
+  // An interpolation holding a brace inside quotes must not shift the depth of the resources after it.
+  assert.deepEqual(parseTerraformHcl([
+    'locals {',
+    '  x = "${ "{" }"',
+    '}',
+    'resource "aws_db_instance" "after_brace" {}',
+  ].join('\n')), [{ kind: 'database', name: 'after_brace', engine: 'Other' }])
+  // A quoted brace inside an interpolation nested in a block, then a root resource.
+  assert.deepEqual(parseTerraformHcl([
+    'resource "aws_s3_bucket" "bucket" {',
+    '  tags = { Name = "${ lookup({ a = "}" }, "a", "") }" }',
+    '}',
+    'resource "aws_db_instance" "root" {}',
+  ].join('\n')), [{ kind: 'database', name: 'root', engine: 'Other' }])
+  // `$${` and `%%{` are literal, so the quote after them still closes the string.
+  assert.deepEqual(parseTerraformHcl('x = "$${ "}" }"\nx = "%%{ }"\nresource "aws_db_instance" "escaped" {}'), [{ kind: 'database', name: 'escaped', engine: 'Other' }])
+})
+
+test('Terraform HCL import reads CRLF files and ignores resource-like text in heredocs and words', () => {
+  assert.deepEqual(parseTerraformHcl([
+    '# comment',
+    'resource "aws_db_instance" "crlf" {',
+    '  name = "x"',
+    '}',
+    'resource "aws_lambda_function" "worker" { runtime = "${var.x}" }',
+    '',
+  ].join('\r\n')), [
+    { kind: 'database', name: 'crlf', engine: 'Other' },
+    { kind: 'service', name: 'worker', serviceType: 'Worker' },
+  ])
+  assert.deepEqual(parseTerraformHcl([
+    'resource "aws_db_instance" "before" {',
+    '  user_data = <<EOT',
+    'resource "aws_lambda_function" "heredoc" {',
+    'EOT',
+    '}',
+    'resource "aws_lambda_function" "real" {}',
+  ].join('\n')), [
+    { kind: 'database', name: 'before', engine: 'Other' },
+    { kind: 'service', name: 'real', serviceType: 'Worker' },
+  ])
+  assert.deepEqual(parseTerraformHcl('myresource "aws_db_instance" "d" {}\nresource "aws_db_instance" "e" {}'), [{ kind: 'database', name: 'e', engine: 'Other' }])
+  assert.deepEqual(parseTerraformHcl('resource "aws_db_instance" "a" {\n}resource "aws_db_instance" "c" {}'), [
+    { kind: 'database', name: 'a', engine: 'Other' },
+    { kind: 'database', name: 'c', engine: 'Other' },
+  ])
+})
+
+test('Terraform HCL import stops cleanly on unclosed strings, braces and interpolations', () => {
+  assert.deepEqual(parseTerraformHcl('resource "aws_db_instance" "f" {}\nx = "abc'), [{ kind: 'database', name: 'f', engine: 'Other' }])
+  assert.deepEqual(parseTerraformHcl('resource "aws_db_instance" "g" {'), [{ kind: 'database', name: 'g', engine: 'Other' }])
+  assert.deepEqual(parseTerraformHcl('resource "aws_db_instance" "h" {}\nx = "${ "{'), [{ kind: 'database', name: 'h', engine: 'Other' }])
+  assert.throws(() => parseTerraformHcl('x = "${ abc'), { code: 'empty' })
+  assert.throws(() => parseTerraformHcl('x = "abc\\'), { code: 'empty' })
+})
