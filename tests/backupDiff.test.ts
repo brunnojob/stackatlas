@@ -3,7 +3,7 @@ import test from 'node:test'
 import { backupDiff, mergeBackup, type Backup } from '../src/backupDiff'
 import { backupPayload, encryptWorkspace, readBackupFile } from '../src/files'
 import type { Database, Domain, Project, Service, Subscription } from '../src/model'
-import { db, restoreBackup } from '../src/storage'
+import { db, deleteResource, restoreBackup } from '../src/storage'
 
 const project: Project = {
   kind: 'project', id: 'p', name: 'App', notes: '', stack: '', repository: '', nextSteps: '',
@@ -41,6 +41,36 @@ test('counts each link, including shared subscriptions, and detects a changed de
     links: { added: 6, removed: 1 },
   })
   assert.deepEqual(backupDiff(after, [...after].reverse()).links, { added: 0, removed: 0 })
+})
+
+test('counts linked resource connections and cleans them up when a target is deleted', async (t) => {
+  const service: Service = {
+    kind: 'service', id: 's', name: 'API', notes: '', status: 'Healthy', serviceType: 'API',
+    environment: 'Prod', subscriptionIds: [],
+  }
+  const linked: Service = { ...service, linkedIds: ['d'], edgeLabels: [{ targetId: 'd', label: 'SQL' }] }
+  const database: Database = {
+    kind: 'database', id: 'd', name: 'DB', notes: '', status: 'Healthy', engine: 'PostgreSQL',
+    environment: 'Prod', subscriptionIds: [],
+  }
+  assert.deepEqual(backupDiff([service, database], [linked, database]).links, { added: 1, removed: 0 })
+  assert.deepEqual(backupDiff([linked, database], [service, database]).links, { added: 0, removed: 1 })
+
+  let stored: { id: 'workspace'; resources: (Service | Database)[]; currency: string } = {
+    id: 'workspace', resources: [linked, database], currency: 'USD',
+  }
+  t.mock.method(db, 'transaction', (...args: unknown[]) => (args.at(-1) as () => Promise<void>)())
+  t.mock.method(db.workspace, 'get', async () => stored)
+  t.mock.method(db.workspace, 'put', async (next: typeof stored) => {
+    stored = next
+    return next.id
+  })
+  await deleteResource('d')
+  assert.equal(stored.resources.length, 1)
+  const remaining = stored.resources[0]
+  assert.ok(remaining.kind === 'service')
+  assert.equal(remaining.linkedIds, undefined)
+  assert.equal(remaining.edgeLabels, undefined)
 })
 
 test('blocks cross-kind ID collisions and mixed amounts without blocking replacement', () => {

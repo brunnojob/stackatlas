@@ -1,14 +1,14 @@
 import { createContext, useContext, useLayoutEffect, useMemo, useState, type ReactNode } from 'react'
 import { makeTranslator, type Language, type Translator } from './i18n'
 import type { Currency } from './model'
+import { darkSchemeQuery, readThemePreference, resolveTheme, themeColors as colors, type Theme, type ThemePreference } from './theme'
 
-export const themes = ['light', 'matte', 'black'] as const
-type Theme = typeof themes[number]
-const colors: Record<Theme, string> = { light: '#f8fafc', matte: '#161922', black: '#07080b' }
+export { themes } from './theme'
 
 const Preferences = createContext<{
   theme: Theme
-  setTheme: (theme: Theme) => void
+  themePreference: ThemePreference
+  setTheme: (theme: ThemePreference) => void
   language: Language
   setLanguage: (language: Language) => void
   t: Translator
@@ -26,14 +26,25 @@ function savePreference(key: string, value: string) {
 }
 
 export function PreferencesProvider({ currency, children }: { currency: Currency; children: ReactNode }) {
-  const [theme, setTheme] = useState<Theme>(() => themes.find((value) => value === readPreference('theme')) ?? 'matte')
+  const [themePreference, setTheme] = useState<ThemePreference>(() => readThemePreference(readPreference('theme')))
+  const [prefersDark, setPrefersDark] = useState(() => typeof window !== "undefined" && !!window.matchMedia?.(darkSchemeQuery).matches)
   const [language, setLanguage] = useState<Language>(() => readPreference('language') === 'pt-BR' ? 'pt-BR' : 'en')
+  const theme = resolveTheme(themePreference, prefersDark)
+
+  useLayoutEffect(() => {
+    if (!window.matchMedia) return
+    const scheme = window.matchMedia(darkSchemeQuery)
+    const sync = () => setPrefersDark(scheme.matches)
+    scheme.addEventListener('change', sync)
+    return () => scheme.removeEventListener('change', sync)
+  }, [])
 
   useLayoutEffect(() => {
     document.documentElement.dataset.theme = theme
     document.querySelector('meta[name="theme-color"]')?.setAttribute('content', colors[theme])
-    savePreference('theme', theme)
   }, [theme])
+
+  useLayoutEffect(() => { savePreference('theme', themePreference) }, [themePreference])
 
   useLayoutEffect(() => {
     document.documentElement.lang = language
@@ -49,7 +60,7 @@ export function PreferencesProvider({ currency, children }: { currency: Currency
       date: (value: string) => dateFormat.format(new Date(value)),
     }
   }, [language, locale])
-  const value = useMemo(() => ({ theme, setTheme, language, setLanguage, currency, money, ...localized }), [theme, language, currency, money, localized])
+  const value = useMemo(() => ({ theme, themePreference, setTheme, language, setLanguage, currency, money, ...localized }), [theme, themePreference, language, currency, money, localized])
 
   return <Preferences.Provider value={value}>{children}</Preferences.Provider>
 }

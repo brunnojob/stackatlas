@@ -1,5 +1,5 @@
 import { Position, getSmoothStepPath } from '@xyflow/react'
-import type { NodeStatus, ResourceKind } from './model'
+import type { EdgeStyle, NodeStatus, ResourceKind } from './model'
 
 export type ExportNode = {
   id: string
@@ -11,7 +11,7 @@ export type ExportNode = {
   status: string
   nodeStatus?: NodeStatus
 }
-type ExportEdge = { source: string; target: string; label?: string }
+type ExportEdge = { source: string; target: string; label?: string; style?: EdgeStyle; flow?: boolean }
 type Palette = {
   canvas: string
   surface: string
@@ -77,6 +77,72 @@ export function makeTopologyMermaid(nodes: MermaidNode[], edges: ExportEdge[], d
     lines.push(`  ${from} -->${text ? `|"${text}"|` : ''} ${to}`)
   }
   lines.push('```', '')
+  return lines.join('\n')
+}
+
+function plantUmlLabel(value: string) {
+  return value.replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/\s+/g, ' ').trim()
+    .replace(/"/g, "'")
+}
+
+/**
+ * Serialize the topology graph as a PlantUML component diagram, ready to paste
+ * into an RFC, ADR or Confluence page. Component ids are positional so arbitrary
+ * resource ids (including PlantUML keywords) cannot break the syntax, and edges
+ * pointing at unknown nodes or repeating an earlier edge are dropped.
+ * Returns null for an empty graph, mirroring makeTopologyMermaid.
+ */
+export function makeTopologyPlantUml(nodes: MermaidNode[], edges: ExportEdge[]) {
+  const unique = nodes.filter((node, index) => nodes.findIndex((item) => item.id === node.id) === index)
+  if (!unique.length) return null
+  const componentId = new Map(unique.map((node, index) => [node.id, `c${index}`]))
+  const lines = ['@startuml']
+  for (const { kind, label } of mermaidGroups) {
+    const members = unique.filter((node) => node.kind === kind)
+    if (!members.length) continue
+    lines.push(`package "${label}" {`)
+    for (const node of members) lines.push(`  component "${plantUmlLabel(node.name)}" as ${componentId.get(node.id)}`)
+    lines.push('}')
+  }
+  const seen = new Set<string>()
+  for (const { source, target, label } of edges) {
+    const from = componentId.get(source), to = componentId.get(target)
+    if (!from || !to || seen.has(`${from}->${to}`)) continue
+    seen.add(`${from}->${to}`)
+    const text = plantUmlLabel(label ?? '')
+    lines.push(`  ${from} --> ${to}${text ? ` : ${text}` : ''}`)
+  }
+  lines.push('@enduml', '')
+  return lines.join('\n')
+}
+
+function dotLabel(value: string) {
+  return value.replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/\s+/g, ' ').trim()
+    .replace(/[\\"]/g, (character) => `\\${character}`)
+}
+
+/**
+ * Serialize the topology graph as a Graphviz DOT digraph. Node ids are replaced
+ * with positional ids so arbitrary resource ids (including DOT keywords) cannot
+ * break the syntax, labels escape quotes, backslashes and control characters,
+ * and edges pointing at unknown nodes or repeating an earlier edge are dropped.
+ * Returns null for an empty graph, mirroring makeTopologyMermaid.
+ */
+export function makeTopologyDot(nodes: MermaidNode[], edges: ExportEdge[]) {
+  const unique = nodes.filter((node, index) => nodes.findIndex((item) => item.id === node.id) === index)
+  if (!unique.length) return null
+  const dotId = new Map(unique.map((node, index) => [node.id, `n${index}`]))
+  const lines = ['digraph StackAtlas {']
+  for (const node of unique) lines.push(`  ${dotId.get(node.id)} [label="${dotLabel(node.name)}"];`)
+  const seen = new Set<string>()
+  for (const { source, target, label } of edges) {
+    const from = dotId.get(source), to = dotId.get(target)
+    if (!from || !to || seen.has(`${from}->${to}`)) continue
+    seen.add(`${from}->${to}`)
+    const text = dotLabel(label ?? '')
+    lines.push(`  ${from} -> ${to}${text ? ` [label="${text}"]` : ''};`)
+  }
+  lines.push('}', '')
   return lines.join('\n')
 }
 
@@ -160,7 +226,7 @@ export function makeTopologySvg(nodes: ExportNode[], edges: ExportEdge[], palett
     byId.set(node.id, node)
   }
   const obstacles: DiagramRect[] = nodes.map(({ x, y }) => ({ x, y, width: nodeWidth, height: nodeHeight }))
-  const connections = edges.flatMap(({ source, target, label }) => {
+  const connections = edges.flatMap(({ source, target, label, style, flow }) => {
     const from = byId.get(source), to = byId.get(target)
     if (!from || !to) return []
     const [path, labelX, labelY] = topologyConnectionPath(
@@ -182,7 +248,7 @@ export function makeTopologySvg(nodes: ExportNode[], edges: ExportEdge[], palett
       top = Math.min(top, badge.y)
       bottom = Math.max(bottom, badge.y + badge.height)
     }
-    return [{ path, edge: palette.kinds[from.kind].edge, kind: from.kind, text, labelX, labelY, badge }]
+    return [{ path, edge: palette.kinds[from.kind].edge, kind: from.kind, text, labelX, labelY, badge, style, flow }]
   })
   const width = Math.ceil(right - left + padding * 2)
   const height = Math.ceil(bottom - top + padding * 2)
@@ -190,8 +256,13 @@ export function makeTopologySvg(nodes: ExportNode[], edges: ExportEdge[], palett
   const colors = Object.entries(palette.kinds)
   const markers = colors.map(([kind, { edge }]) =>
     `<marker id="arrow-${kind}" viewBox="0 0 10 10" refX="10" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M 0 0 L 10 5 L 0 10 Z" fill="${escapeXml(edge)}"/></marker>`).join('')
-  const connectionPaths = connections.map(({ path, edge, kind }) =>
-    `<path d="${path}" fill="none" stroke="${escapeXml(edge)}" stroke-width="1.5" marker-end="url(#arrow-${kind})"/>`).join('')
+  const flowStyle = connections.some(({ flow }) => flow)
+    ? '<style>.edge-flow{animation:edge-flow 1.2s linear infinite}@keyframes edge-flow{to{stroke-dashoffset:-20}}@media (prefers-reduced-motion:reduce){.edge-flow{animation:none}}</style>'
+    : ''
+  const connectionPaths = connections.map(({ path, edge, kind, style, flow }) => {
+    const dashed = style === 'dashed' || flow ? ` stroke-dasharray="${style === 'dashed' ? '6 4' : '2 7'}"` : ''
+    return `<path${flow ? ' class="edge-flow"' : ''} d="${path}" fill="none" stroke="${escapeXml(edge)}" stroke-width="1.5"${dashed} marker-end="url(#arrow-${kind})"/>`
+  }).join('')
   const leaders = connections.map(({ badge, labelX, labelY, edge }) => badge && badge.y + badge.height / 2 !== labelY
     ? `<line class="edge-badge-leader" x1="${labelX}" y1="${labelY}" x2="${labelX}" y2="${badge.y + badge.height / 2}" stroke="${escapeXml(edge)}" stroke-width="1" stroke-dasharray="2 2"/>`
     : '').join('')
@@ -214,7 +285,7 @@ export function makeTopologySvg(nodes: ExportNode[], edges: ExportEdge[], palett
   }).join('')
   const background = options.transparent ? '' : `<rect x="${originX}" y="${originY}" width="${width}" height="${height}" fill="${escapeXml(palette.canvas)}"/>`
   const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="${originX} ${originY} ${width} ${height}" font-family="system-ui, sans-serif">
-<title>StackAtlas</title><defs><clipPath id="node-text"><rect x="10" width="173" height="80"/></clipPath>${markers}</defs>
+<title>StackAtlas</title><defs><clipPath id="node-text"><rect x="10" width="173" height="80"/></clipPath>${markers}${flowStyle}</defs>
 ${background}${connectionPaths}${leaders}${cards}${edgeLabels}</svg>`
   return { svg, width, height }
 }

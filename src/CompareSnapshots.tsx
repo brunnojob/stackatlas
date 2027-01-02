@@ -18,6 +18,8 @@ const fieldLabels: Record<string, Message> = {
   nameservers: 'Nameservers', sslExpiresOn: 'SSL expiry date',
   annualCost: 'Annual cost', engine: 'Engine', environment: 'Environment', provider: 'Provider', cycle: 'Billing cycle',
   amount: 'Amount', billsOn: 'Next billing date', serviceType: 'Service type', url: 'Endpoint URL', nodeStatus: 'Node status',
+  eolDate: 'EOL date',
+  costTags: 'Cost tags',
 }
 const choices = new Set(['status', 'engine', 'environment', 'cycle', 'serviceType', 'nodeStatus'])
 
@@ -78,9 +80,9 @@ export function CompareSnapshots({ current, close }: { current: Backup; close: (
     }
     if (typeof value === 'boolean') return t(value ? 'On' : 'Off')
     if (typeof value === 'number') return new Intl.NumberFormat(language === 'pt-BR' ? 'pt-BR' : 'en-US', { style: 'currency', currency }).format(value)
-    if (field === 'nameservers' && Array.isArray(value)) return value.join(', ')
+    if ((field === 'nameservers' || field === 'costTags') && Array.isArray(value)) return value.join(', ')
     const text = String(value)
-    if (field === 'expiresOn' || field === 'sslExpiresOn' || field === 'billsOn') return date(text)
+    if (field === 'expiresOn' || field === 'sslExpiresOn' || field === 'billsOn' || field === 'eolDate') return date(text)
     if (field === 'nodeStatus' && Object.hasOwn(nodeStatusLabels, text)) return t(nodeStatusLabels[text as NodeStatus])
     return choices.has(field) ? t(text === 'Synced' ? 'Live' : text as Message) : text
   }

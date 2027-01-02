@@ -41,7 +41,15 @@ const repository = (value) => {
 const edgeLabels = optional((value) => Array.isArray(value) && value.every((entry) => fieldsValid(entry, {
   targetId: id, label: (label) => text(40, 1)(label) && /^[^\u0000-\u001f\u007f]+$/.test(label.trim()),
 })))
-const common = { id, name: text(120, 1), notes: text(3000), edgeLabels }
+const common = { id, name: text(120, 1), notes: text(3000), edgeLabels,
+  nodeStatus: optional(oneOf('active', 'planned', 'deprecated', 'warning')),
+  eolDate: optional(date),
+  costTags: optional(tags => Array.isArray(tags) && tags.length <= 8 &&
+    tags.every(tag => text(24, 1)(tag) && !/[\u0000-\u001f\u007f]/.test(tag.trim()))),
+  edgeStyles: optional(items => Array.isArray(items) && items.every(item => fieldsValid(item, {
+    targetId: id, style: oneOf('solid', 'dashed'), flow: optional(value => typeof value === 'boolean'),
+  }))),
+}
 const hostname = /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i
 const shapes = {
   domain: {
@@ -62,11 +70,19 @@ const shapes = {
   },
   database: {
     ...common, engine: oneOf('PostgreSQL', 'Supabase', 'SQLite', 'MongoDB', 'MySQL', 'Redis', 'MariaDB', 'Other'),
-    environment: oneOf('Prod', 'Staging', 'Local'), status: oneOf('Healthy', ...statuses), subscriptionIds: ids,
+    environment: oneOf('Prod', 'Staging', 'Local'), status: oneOf('Healthy', ...statuses), subscriptionIds: ids, linkedIds: optional(ids),
   },
   service: {
+    url: optional(value => {
+      if (!text(500)(value)) return false
+      if (!value.trim()) return true
+      try {
+        const url = new URL(value)
+        return url.protocol === 'https:' && !url.username && !url.password && !url.search && !url.hash
+      } catch { return false }
+    }),
     ...common, serviceType: oneOf('Cache', 'Worker', 'API'),
-    environment: oneOf('Prod', 'Staging', 'Local'), status: oneOf('Healthy', ...statuses), subscriptionIds: ids,
+    environment: oneOf('Prod', 'Staging', 'Local'), status: oneOf('Healthy', ...statuses), subscriptionIds: ids, linkedIds: optional(ids),
   },
   subscription: { ...common, provider: text(120, 1), cycle: oneOf('Monthly', 'Annual'), amount: money, billsOn: date },
 }
@@ -88,6 +104,7 @@ function validate(data) {
     exportedAt: timestamp,
     currency: optional(oneOf('USD', 'BRL', 'EUR', 'GBP')),
     resources: Array.isArray,
+    canvasNotes: optional(Array.isArray),
   }, 'workspace')
 
   const indexed = new Map()
@@ -99,17 +116,36 @@ function validate(data) {
     indexed.set(resource.id, resource)
   }
 
+  // Notes are only checked: they are not resources and are left out of the summary.
+  const noteIds = new Set()
+  for (const [index, note] of (data.canvasNotes ?? []).entries()) {
+    const path = `canvasNotes[${index}]`
+    checkFields(note, { id, text: text(3000), x: Number.isFinite, y: Number.isFinite }, path)
+    if (indexed.has(note.id) || noteIds.has(note.id)) throw new Error(`${path}.id is duplicated.`)
+    noteIds.add(note.id)
+  }
+
   const checkLinks = (links, kind, path) => {
     if (new Set(links).size !== links.length || links.some((link) => indexed.get(link)?.kind !== kind)) {
       throw new Error(`${path} must point to distinct ${kind} records in the workspace.`)
     }
   }
   data.resources.forEach((resource, index) => {
+    const linked = resource.linkedIds ?? []
+    if (new Set(linked).size !== linked.length || linked.some(key =>
+      key === resource.id || !['database', 'service'].includes(indexed.get(key)?.kind))) {
+      throw new Error(`resources[${index}].linkedIds must reference distinct service or database nodes.`)
+    }
     const targets = new Set([
+      ...linked,
       ...(resource.kind === 'domain' && resource.projectId ? [resource.projectId] : []),
       ...(resource.kind === 'project' ? [...resource.databaseIds, ...resource.serviceIds ?? []] : []),
       ...resource.subscriptionIds ?? [],
     ])
+    const styled = resource.edgeStyles?.map(edge => edge.targetId) ?? []
+    if (new Set(styled).size !== styled.length || styled.some(key => !targets.has(key))) {
+      throw new Error(`resources[${index}].edgeStyles must reference distinct outgoing links.`)
+    }
     const labeled = resource.edgeLabels?.map(({ targetId }) => targetId) ?? []
     if (new Set(labeled).size !== labeled.length || labeled.some((target) => !targets.has(target))) {
       throw new Error(`resources[${index}].edgeLabels must reference distinct outgoing links.`)

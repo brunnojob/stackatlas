@@ -1,6 +1,6 @@
 import { isHostingSubscription } from './handoff'
 import { displayError, type Language, type Translator } from './i18n'
-import { defaultCurrency, exportSchema, isRenewal, localDate, reminderDays, renewalDate, renewalEvents, stripEmptyEndpoint, type Currency, type Project, type Renewal, type RenewalEvent, type Resource } from './model'
+import { defaultCurrency, exportSchema, isRenewal, localDate, reminderDays, renewalDate, renewalEvents, stripEmptyEndpoint, type CanvasNote, type Currency, type Project, type Renewal, type RenewalEvent, type Resource } from './model'
 
 function download(content: string, name: string, type: string) {
   downloadBlob(new Blob([content], { type }), name)
@@ -73,26 +73,27 @@ export function isEncryptedBackup(value: unknown): value is EncryptedBackup {
     && !!cipher && cipher.name === 'AES-GCM' && typeof cipher.iv === 'string'
 }
 
-export function backupPayload(resources: Resource[], currency: Currency) {
+export function backupPayload(resources: Resource[], currency: Currency, canvasNotes: CanvasNote[] = []) {
   return {
     format: 'stackatlas',
     version: 1,
     exportedAt: new Date().toISOString(),
     currency: currency === defaultCurrency ? undefined : currency,
     resources: resources.map(stripEmptyEndpoint),
+    ...(canvasNotes.length ? { canvasNotes } : {}),
   }
 }
 
-export function exportWorkspace(resources: Resource[], currency: Currency) {
-  download(JSON.stringify(backupPayload(resources, currency), null, 2), `stackatlas-${localDate()}.json`, 'application/json')
+export function exportWorkspace(resources: Resource[], currency: Currency, canvasNotes?: CanvasNote[]) {
+  download(JSON.stringify(backupPayload(resources, currency, canvasNotes), null, 2), `stackatlas-${localDate()}.json`, 'application/json')
 }
 
-export async function encryptWorkspace(resources: Resource[], currency: Currency, passphrase: string): Promise<EncryptedBackup> {
+export async function encryptWorkspace(resources: Resource[], currency: Currency, passphrase: string, canvasNotes?: CanvasNote[]): Promise<EncryptedBackup> {
   if (!passphrase) throw new Error('A passphrase is required.')
   const salt = crypto.getRandomValues(new Uint8Array(16))
   const iv = crypto.getRandomValues(new Uint8Array(12))
   const key = await deriveKey(passphrase, salt, pbkdf2Iterations, ['encrypt'])
-  const plaintext = encoder.encode(JSON.stringify(backupPayload(resources, currency)))
+  const plaintext = encoder.encode(JSON.stringify(backupPayload(resources, currency, canvasNotes)))
   const ciphertext = await crypto.subtle.encrypt({ name: 'AES-GCM', iv: toArrayBuffer(iv) }, key, toArrayBuffer(plaintext))
   return {
     format: 'stackatlas-encrypted',
@@ -104,8 +105,8 @@ export async function encryptWorkspace(resources: Resource[], currency: Currency
   }
 }
 
-export async function exportWorkspaceEncrypted(resources: Resource[], currency: Currency, passphrase: string) {
-  const encrypted = await encryptWorkspace(resources, currency, passphrase)
+export async function exportWorkspaceEncrypted(resources: Resource[], currency: Currency, passphrase: string, canvasNotes?: CanvasNote[]) {
+  const encrypted = await encryptWorkspace(resources, currency, passphrase, canvasNotes)
   download(JSON.stringify(encrypted, null, 2), `stackatlas-encrypted-${localDate()}.json`, 'application/json')
 }
 
@@ -141,8 +142,8 @@ function validateBackup(parsed: unknown) {
     const issue = backup.error.issues[0]
     throw new BackupValidationError(issue.path.join('.'), issue.message)
   }
-  const { resources, currency } = backup.data
-  return { resources, currency }
+  const { resources, currency, canvasNotes } = backup.data
+  return { resources, currency, ...(canvasNotes?.length ? { canvasNotes } : {}) }
 }
 
 export async function readBackup(file: File) {

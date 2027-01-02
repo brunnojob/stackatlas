@@ -42,6 +42,7 @@ Keep PRs focused, include unit tests for logic changes, and avoid unrelated chur
 | `src/topologyExport.ts`, `src/topologyHtml.ts` | SVG, PNG, Mermaid, and self-contained HTML exports |
 | `src/i18n.ts` | Localized UI strings |
 | `bin/cli.js` | Local `stackatlas` CLI server (`doctor`, `--port`, `--host`, `--export-json`) |
+| `scripts/gen-large-stack.js` | Synthetic 100-node / 140-link workspace generator for canvas stress testing |
 | `tests/` | Unit tests run via `npm test` |
 
 ## Recipe: Adding a New Importer
